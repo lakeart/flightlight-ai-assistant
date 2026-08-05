@@ -1,0 +1,106 @@
+{
+  "package": "com.example.demo",
+  "name": "instruction",
+  "versionName": "1.0.0",
+  "versionCode": 1,
+  "minPlatformVersion": 1080,
+  "icon": "/assets/images/logo.png",
+  "features": [
+    {
+      "name": "system.prompt"
+    },
+    {
+      "name": "system.router"
+    },
+    {
+      "name": "system.shortcut"
+    },
+    {
+      "name": "system.fetch"
+    },
+    {
+      "name": "system.websocket"
+    },
+    {
+      "name": "system.websocketfactory"
+    },
+    {
+      "name": "system.record"
+    },
+    {
+      "name": "system.request"
+    },
+    {
+      "name": "system.sensor"
+    },
+    {
+      "name": "system.geolocation"
+    },
+    {
+      "name": "system.device"
+    },
+    {
+      "name": "system.vibrator"
+    },
+    {
+      "name": "system.audio"
+    },
+    {
+      "name": "system.file"
+    },
+    {
+      "name": "system.storage"
+    }
+  ],
+  "permissions": [
+    {
+      "origin": "*"
+    }
+  ],
+  "template/official": "demo-template",
+  "config": {
+    "logLevel": "debug"
+  },
+  "router": {
+    "entry": "pages/Demo",
+    "pages": {
+      "pages/Demo": {
+        "component": "index"
+      },
+      "pages/DemoDetail": {
+        "component": "index"
+      },
+      "pages/FlightResults": {
+        "component": "index"
+      }
+    },
+    "widgets": {
+      "CardDemo": {
+        "name": "CardDemo",
+        "description": "快应用卡片展示",
+        "component": "index",
+        "path": "/CardDemo",
+        "minPlatformVersion": 1032,
+        "targetManufactorys": [
+          "vivo"
+        ],
+        "features": []
+      }
+    }
+  },
+  "display": {
+    "titleBarBackgroundColor": "#f2f2f2",
+    "titleBarTextColor": "#414141",
+    "pages": {
+      "pages/Demo": {
+        "titleBarText": "航途有光"
+      },
+      "pages/DemoDetail": {
+        "titleBarText": "AR 导航"
+      },
+      "pages/FlightResults": {
+        "titleBarText": "航班查询"
+      }
+    }
+  }
+}

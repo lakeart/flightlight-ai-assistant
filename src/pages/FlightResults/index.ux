@@ -1,0 +1,451 @@
+<template>
+  <div class="page">
+    <div class="route-header">
+      <text class="route-title">{{ routeTitle }}</text>
+      <text class="route-meta">{{ routeMeta }}</text>
+      <text class="summary-text">{{ summary }}</text>
+    </div>
+
+    <list class="results-list">
+      <block if="{{ warningsText }}">
+        <list-item class="warning-band" type="warning">
+          <text class="warning-text">{{ warningsText }}</text>
+        </list-item>
+      </block>
+
+      <block for="{{ flight in flights }}">
+      <list-item class="flight-card" type="flight">
+        <div class="flight-top-row">
+          <div class="airline-block">
+            <text class="airline-name">{{ flight.airline || '航班' }}</text>
+            <text class="flight-number">{{ flight.flightNumber }}</text>
+          </div>
+          <div class="price-block">
+            <text class="price-value">{{ flight.priceText }}</text>
+            <text class="price-label">最低参考价</text>
+          </div>
+        </div>
+
+        <div class="time-row">
+          <div class="time-block">
+            <text class="time-value">{{ flight.departureTime }}</text>
+            <text class="airport-text">{{ flight.departureAirport || query.origin }}</text>
+          </div>
+          <div class="route-line">
+            <text class="duration-text">{{ flight.durationText }}</text>
+            <div class="line"></div>
+            <text class="stop-text">{{ flight.stopText }}</text>
+          </div>
+          <div class="time-block time-block-right">
+            <text class="time-value">{{ flight.arrivalTime }}</text>
+            <text class="airport-text">{{ flight.arrivalAirport || query.destination }}</text>
+          </div>
+        </div>
+
+        <div class="offer-row" for="{{ offer in flight.offers }}">
+          <text class="provider-name">{{ offer.providerName }}</text>
+          <text class="provider-price">{{ offer.priceText }}</text>
+          <input
+            class="book-button"
+            type="button"
+            value="去预订"
+            onclick="openBooking(offer.bookingUrl)"
+          />
+        </div>
+      </list-item>
+      </block>
+
+      <block if="{{ flights.length === 0 }}">
+        <list-item class="empty-state" type="empty">
+          <text class="empty-title">暂未获取到实时航班</text>
+          <text class="empty-text">可前往供应商页面继续查询，价格和余票以供应商页面为准。</text>
+          <input class="fallback-button" type="button" value="前往携程查询" onclick="openFallback('ctrip')" />
+          <input class="fallback-button fallback-qunar" type="button" value="前往去哪儿查询" onclick="openFallback('qunar')" />
+        </list-item>
+      </block>
+
+      <list-item class="disclaimer" type="footer">
+        <text class="disclaimer-text">机票价格、余票及退改规则以跳转后的供应商页面为准</text>
+      </list-item>
+    </list>
+  </div>
+</template>
+
+<script>
+import router from '@system.router'
+const flightStore = require('./../../helper/flightStore')
+const flightResultResolver = require('./../../helper/flightResultResolver')
+const flightResultSummary = require('./../../helper/flightResultSummary')
+
+export default {
+  public: {
+    resultId: '',
+    origin: '',
+    destination: '',
+    departure_date: '',
+    departure_time_start: '',
+    departure_time_end: '',
+    adults: ''
+  },
+
+  private: {
+    query: {},
+    flights: [],
+    fallbackLinks: {},
+    routeTitle: '航班查询结果',
+    routeMeta: '',
+    summary: '',
+    warningsText: ''
+  },
+
+  onInit() {
+    var self = this
+    this.$page.setTitleBar({ text: '航班查询' })
+    var resultId = this.resultId || ''
+    console.log('[DEBUG-FLIGHT-RESULT] init resultId=' + resultId + ', origin=' + (this.origin || '') + ', destination=' + (this.destination || '') + ', date=' + (this.departure_date || ''))
+    if (resultId) {
+      flightStore.getById(resultId).then(function (storedResult) {
+        if (storedResult) {
+          console.log('[DEBUG-FLIGHT-RESULT] loaded stored result, flights=' + ((storedResult.flights || []).length))
+          self.applyResult(storedResult)
+          return
+        }
+        var fallbackResult = self.buildRouteFallbackResult()
+        console.log('[DEBUG-FLIGHT-RESULT] rebuilt fallback result, flights=' + (fallbackResult && fallbackResult.flights ? fallbackResult.flights.length : 0))
+        self.applyResult(fallbackResult)
+      })
+      return
+    }
+    var result = flightStore.get() || this.buildRouteFallbackResult()
+    console.log('[DEBUG-FLIGHT-RESULT] loaded direct/fallback result, flights=' + (result && result.flights ? result.flights.length : 0))
+    this.applyResult(result)
+  },
+
+  onReady() {
+    var self = this
+    setTimeout(function () {
+      if ((!self.flights || self.flights.length === 0) && (!self.query || !self.query.origin)) {
+        console.log('[DEBUG-FLIGHT-RESULT] ready retry resultId=' + (self.resultId || '') + ', origin=' + (self.origin || '') + ', destination=' + (self.destination || '') + ', date=' + (self.departure_date || ''))
+        var result = flightStore.get() || self.buildRouteFallbackResult()
+        console.log('[DEBUG-FLIGHT-RESULT] ready loaded direct/fallback result, flights=' + (result && result.flights ? result.flights.length : 0))
+        self.applyResult(result)
+      }
+    }, 120)
+  },
+
+  buildRouteFallbackResult() {
+    return flightResultResolver.buildFallbackFromRouteParams({
+      origin: this.origin,
+      destination: this.destination,
+      departure_date: this.departure_date,
+      departure_time_start: this.departure_time_start,
+      departure_time_end: this.departure_time_end,
+      adults: this.adults
+    })
+  },
+
+  applyResult(result) {
+    if (!result) {
+      this.summary = '没有可显示的航班查询结果，请返回后重新查询。'
+      return
+    }
+    this.query = result.query || {}
+    this.fallbackLinks = result.fallbackLinks || {}
+    this.routeTitle = (this.query.origin || '') + ' → ' + (this.query.destination || '')
+    this.routeMeta = this.formatRouteMeta(this.query, result.fetchedAt)
+    this.summary = result.summary || flightResultSummary.buildFlightSummary(result)
+    this.warningsText = (result.warnings || []).join('；')
+    this.flights = this.prepareFlights(result.flights || [])
+  },
+
+  prepareFlights(flights) {
+    return flights.map(function (flight) {
+      var offers = (flight.offers || []).map(function (offer) {
+        return {
+          provider: offer.provider,
+          providerName: offer.providerName,
+          bookingUrl: offer.bookingUrl,
+          priceText: offer.price ? '¥' + offer.price : '页面确认'
+        }
+      })
+      return {
+        id: flight.id,
+        flightNumber: flight.flightNumber,
+        airline: flight.airline,
+        departureTime: flight.departureTime,
+        arrivalTime: flight.arrivalTime,
+        departureAirport: flight.departureAirport,
+        arrivalAirport: flight.arrivalAirport,
+        priceText: flight.lowestPrice ? '¥' + flight.lowestPrice : '待确认',
+        durationText: flight.durationMinutes ? Math.floor(flight.durationMinutes / 60) + '小时' + flight.durationMinutes % 60 + '分' : '飞行时间待确认',
+        stopText: flight.stops ? '经停/中转' : '直飞',
+        offers: offers
+      }
+    })
+  },
+
+  formatRouteMeta(query, fetchedAt) {
+    var timeText = (query.departure_time_start || '00:00') + '-' + (query.departure_time_end || '23:59')
+    var updated = fetchedAt ? new Date(fetchedAt) : new Date()
+    var updatedText = this.pad2(updated.getHours()) + ':' + this.pad2(updated.getMinutes())
+    return (query.departure_date || '') + '  ' + timeText + '  更新于' + updatedText
+  },
+
+  pad2(value) {
+    return value < 10 ? '0' + value : String(value)
+  },
+
+  openBooking(url) {
+    if (!this.isAllowedBookingUrl(url)) {
+      $utils.showToast('预订链接不可用')
+      return
+    }
+    router.push({ uri: url })
+  },
+
+  openFallback(provider) {
+    this.openBooking(this.fallbackLinks[provider])
+  },
+
+  isAllowedBookingUrl(url) {
+    return typeof url === 'string' && (
+      url.indexOf('https://flights.ctrip.com/') === 0 ||
+      url.indexOf('https://flight.qunar.com/') === 0
+    )
+  }
+}
+</script>
+
+<style lang="less">
+@import './../../assets/styles/style.less';
+
+.page {
+  width: 100%;
+  height: 100%;
+  background-color: #f3f6f5;
+  flex-direction: column;
+}
+
+.route-header {
+  width: 100%;
+  padding: 18px 20px 14px 20px;
+  background-color: #ffffff;
+  border-bottom-width: 1px;
+  border-color: #dce4e1;
+  flex-direction: column;
+}
+
+.route-title {
+  font-size: 24px;
+  font-weight: 700;
+  color: #17201d;
+}
+
+.route-meta {
+  margin-top: 6px;
+  font-size: 13px;
+  color: #66736f;
+}
+
+.summary-text {
+  margin-top: 10px;
+  font-size: 15px;
+  line-height: 22px;
+  color: #26332f;
+}
+
+.results-list {
+  width: 100%;
+  height: 0;
+  flex: 1;
+  padding: 12px 14px 20px 14px;
+}
+
+.warning-band {
+  width: 100%;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  background-color: #fff4dc;
+  border-radius: 6px;
+}
+
+.warning-text {
+  font-size: 13px;
+  line-height: 19px;
+  color: #785212;
+}
+
+.flight-card {
+  width: 100%;
+  margin-bottom: 12px;
+  padding: 14px;
+  border-radius: 6px;
+  background-color: #ffffff;
+  border-width: 1px;
+  border-color: #dfe6e4;
+  flex-direction: column;
+}
+
+.flight-top-row,
+.time-row,
+.offer-row {
+  width: 100%;
+  flex-direction: row;
+  align-items: center;
+}
+
+.flight-top-row {
+  justify-content: space-between;
+}
+
+.airline-block,
+.price-block,
+.time-block {
+  flex-direction: column;
+}
+
+.price-block,
+.time-block-right {
+  align-items: flex-end;
+}
+
+.airline-name {
+  font-size: 16px;
+  font-weight: 700;
+  color: #202a27;
+}
+
+.flight-number,
+.price-label {
+  margin-top: 3px;
+  font-size: 11px;
+  color: #77817e;
+}
+
+.price-value {
+  font-size: 21px;
+  font-weight: 700;
+  color: #d24a2e;
+}
+
+.time-row {
+  margin-top: 16px;
+  justify-content: space-between;
+}
+
+.time-block {
+  width: 104px;
+}
+
+.time-value {
+  font-size: 25px;
+  font-weight: 700;
+  color: #111816;
+}
+
+.airport-text {
+  margin-top: 5px;
+  font-size: 11px;
+  color: #5d6965;
+}
+
+.route-line {
+  width: 106px;
+  align-items: center;
+  flex-direction: column;
+}
+
+.duration-text,
+.stop-text {
+  font-size: 10px;
+  color: #7a8581;
+}
+
+.line {
+  width: 96px;
+  height: 1px;
+  margin-top: 5px;
+  margin-bottom: 5px;
+  background-color: #9aa6a2;
+}
+
+.offer-row {
+  height: 44px;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top-width: 1px;
+  border-color: #edf0ef;
+}
+
+.provider-name {
+  width: 72px;
+  font-size: 14px;
+  color: #2c3935;
+}
+
+.provider-price {
+  flex: 1;
+  font-size: 16px;
+  font-weight: 700;
+  color: #d24a2e;
+}
+
+.book-button {
+  width: 78px;
+  height: 34px;
+  border-radius: 5px;
+  background-color: #0d7664;
+  color: #ffffff;
+  font-size: 14px;
+}
+
+.empty-state {
+  width: 100%;
+  padding: 24px 18px;
+  background-color: #ffffff;
+  border-radius: 6px;
+  align-items: center;
+  flex-direction: column;
+}
+
+.empty-title {
+  font-size: 19px;
+  font-weight: 700;
+  color: #202a27;
+}
+
+.empty-text {
+  margin-top: 9px;
+  font-size: 13px;
+  line-height: 20px;
+  text-align: center;
+  color: #66736f;
+}
+
+.fallback-button {
+  width: 240px;
+  height: 42px;
+  margin-top: 18px;
+  border-radius: 5px;
+  background-color: #176fbd;
+  color: #ffffff;
+  font-size: 15px;
+}
+
+.fallback-qunar {
+  margin-top: 10px;
+  background-color: #0d7664;
+}
+
+.disclaimer {
+  width: 100%;
+  padding: 14px 6px 24px 6px;
+  align-items: center;
+}
+
+.disclaimer-text {
+  font-size: 11px;
+  color: #7c8783;
+  text-align: center;
+}
+</style>

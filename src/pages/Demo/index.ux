@@ -1,0 +1,824 @@
+<template>
+  <div class="page">
+    <div class="header">
+      <text class="brand">航途有光</text>
+      <text class="subtitle">无障碍语音出行助手</text>
+    </div>
+
+    <div class="conversation">
+      <div class="message-block" if="{{ recognizedText }}">
+        <text class="message-label">我说</text>
+        <text class="user-message">{{ recognizedText }}</text>
+      </div>
+      <div class="message-block assistant-block">
+        <text class="message-label">AI 助手</text>
+        <text class="assistant-message">{{ aiReply }}</text>
+      </div>
+    </div>
+
+    <div class="voice-stage">
+      <text class="state-text">{{ statusText }}</text>
+      <div class="voice-halo {{ isRecording ? 'voice-halo-active' : '' }}">
+        <div
+          class="voice-button {{ isRecording ? 'voice-button-recording' : '' }} {{ isBusy && !isRecording ? 'voice-button-busy' : '' }}"
+          onclick="onVoiceClick"
+        >
+          <text class="voice-button-text">{{ buttonText }}</text>
+        </div>
+      </div>
+      <text class="state-detail">{{ stateDetail }}</text>
+    </div>
+
+    <div class="bottom-actions">
+      <input
+        class="navigation-button"
+        type="button"
+        value="AR 导航"
+        onclick="openNavigation"
+      />
+    </div>
+  </div>
+</template>
+
+<script>
+import aiApi from './../../helper/apis/ai'
+import flightsApi from './../../helper/apis/flights'
+import router from '@system.router'
+const conversationMemory = require('./../../helper/conversationMemory')
+const flightFallbackData = require('./../../helper/flightFallbackData')
+const flightStore = require('./../../helper/flightStore')
+const flightResultSummary = require('./../../helper/flightResultSummary')
+const airportIntent = require('./../../helper/airportIntent')
+
+export default {
+  private: {
+    voiceState: 'idle',
+    statusText: '点击中央按钮开始对话',
+    stateDetail: '我会识别你的问题并用语音回答',
+    buttonText: '说话',
+    isRecording: false,
+    isBusy: false,
+    pageActive: true,
+    playbackSequence: 0,
+    noticeSequence: 0,
+    activePlaybackId: 0,
+    activeAudioPath: '',
+    conversationHistory: [],
+    recognizedText: '',
+    aiReply: '你好，我是航途有光助手。可以询问出行路线、机场流程或生活帮助。'
+  },
+
+  onInit() {
+    this.pageActive = true
+    this.$page.setTitleBar({ text: '航途有光' })
+    if (this.$page.setMeta) {
+      this.$page.setMeta({
+        title: '航途有光',
+        description: '无障碍语音出行助手'
+      })
+    }
+  },
+
+  onDestroy() {
+    this.pageActive = false
+    this.conversationHistory = []
+    this.activePlaybackId += 1
+    if (this.isRecording) {
+      try {
+        var record = require('@system.record')
+        record.stop()
+      } catch (e) {
+        console.log('[DEBUG-ASR] stop on destroy failed: ' + e.message)
+      }
+    }
+    try {
+      var audio = require('@system.audio')
+      audio.onended = function () {}
+      audio.onerror = function () {}
+      audio.stop()
+    } catch (e) {
+      console.log('[DEBUG-AUDIO] stop on destroy failed: ' + e.message)
+    }
+    this.deleteAudioCache(this.activeAudioPath)
+    this.activeAudioPath = ''
+  },
+
+  onVoiceClick() {
+    console.log('[DEBUG] onVoiceClick, state=' + this.voiceState)
+    if (this.isRecording) {
+      this.stopVoiceRecognition()
+      return
+    }
+    if (this.isBusy) {
+      $utils.showToast('正在处理上一条语音，请稍候')
+      return
+    }
+    this.startVoiceRecognition()
+  },
+
+  startVoiceRecognition() {
+    var self = this
+    this.isRecording = true
+    this.isBusy = true
+    this.voiceState = 'recording'
+    this.statusText = '正在聆听'
+    this.stateDetail = '说完后再次点击中央按钮'
+    this.buttonText = '结束'
+
+    try {
+      var record = require('@system.record')
+      record.start({
+        duration: 60000,
+        sampleRate: 16000,
+        numberOfChannels: 1,
+        encodeBitRate: 48000,
+        format: 'aac',
+        success: function (data) {
+          if (!self.pageActive) return
+          self.isRecording = false
+          if (data && data.uri) {
+            self.recognizeAudio(data.uri)
+          } else {
+            self.failConversation('未获取到录音，请重试')
+          }
+        },
+        fail: function (err, code) {
+          console.log('[DEBUG-ASR] record fail, code=' + code + ': ' + JSON.stringify(err))
+          if (!self.pageActive) return
+          self.failConversation('录音失败，请检查麦克风权限')
+        }
+      })
+    } catch (e) {
+      console.log('[DEBUG-ASR] record unavailable: ' + e.message)
+      this.failConversation('当前设备无法使用录音功能')
+    }
+  },
+
+  stopVoiceRecognition() {
+    this.isRecording = false
+    this.voiceState = 'recognizing'
+    this.statusText = '正在整理录音'
+    this.stateDetail = '即将识别你的语音内容'
+    this.buttonText = '处理中'
+    try {
+      var record = require('@system.record')
+      record.stop()
+    } catch (e) {
+      console.log('[DEBUG-ASR] stop record failed: ' + e.message)
+      this.failConversation('结束录音失败，请重试')
+    }
+  },
+
+  recognizeAudio(uri) {
+    var self = this
+    this.voiceState = 'recognizing'
+    this.statusText = '正在识别语音'
+    this.stateDetail = '请稍候'
+    this.buttonText = '识别中'
+
+    aiApi.asr(uri)
+      .then(function (text) {
+        if (!self.pageActive) return
+        var result = (text || '').trim()
+        if (!result) {
+          self.failConversation('没有识别到语音，请重试')
+          return
+        }
+        self.recognizedText = result
+        self.sendToAI(result)
+      })
+      .catch(function (err) {
+        console.log('[DEBUG-ASR] recognize error: ' + (err && err.message ? err.message : err))
+        if (self.pageActive) {
+          self.failConversation('语音识别失败，请重试')
+        }
+      })
+  },
+
+  sendToAI(text) {
+    var self = this
+    aiApi.queryRewrite(text, this.conversationHistory)
+      .then(function (rewrittenText) {
+        if (!self.pageActive) return
+        self.processAIText(text, rewrittenText || text)
+      })
+      .catch(function (err) {
+        console.log('[DEBUG-AI] query rewrite error: ' + (err && err.message ? err.message : err))
+        if (self.pageActive) {
+          self.processAIText(text, text)
+        }
+      })
+  },
+
+  processAIText(originalText, text) {
+    var self = this
+    if (this.tryHandleLocalFlightIntent(text, originalText)) {
+      return
+    }
+    this.voiceState = 'thinking'
+    this.statusText = 'AI 正在思考'
+    this.stateDetail = '正在组织清晰的回答'
+    this.buttonText = '思考中'
+
+    aiApi.chatWithFlightTools(text, this.conversationHistory)
+      .then(function (result) {
+        if (!self.pageActive) return
+        if (result && result.type === 'tool_call') {
+          self.handleFlightTool(result, originalText || text)
+          return
+        }
+        var content = (result && result.content ? result.content : '').trim()
+        if (!content) {
+          self.failConversation('AI 没有返回有效回答')
+          return
+        }
+        self.aiReply = content
+        self.conversationHistory = conversationMemory.appendTurn(
+          self.conversationHistory,
+          originalText || text,
+          content,
+          { maxTurns: 8, maxChars: 4000 }
+        )
+        self.speakReply(content)
+      })
+      .catch(function (err) {
+        console.log('[DEBUG-AI] chat error: ' + (err && err.message ? err.message : err))
+        if (self.pageActive) {
+          self.failConversation('AI 回答失败，请稍后重试')
+        }
+      })
+  },
+
+  handleFlightTool(toolCall, userText) {
+    var self = this
+    this.voiceState = 'thinking'
+    this.statusText = '正在查询机票'
+    this.stateDetail = '正在比较携程和去哪儿的航班信息'
+    this.buttonText = '查询中'
+
+    this.speakNotice('正在为您查询航班，请稍等')
+    flightsApi.search(toolCall.parameters)
+      .then(function (result) {
+        if (!self.pageActive) return
+        if (!result || !result.flights || result.flights.length === 0) {
+          console.log('[DEBUG-FLIGHT] using fallback result because provider returned no flights')
+          result = flightFallbackData.buildFallbackResult(toolCall.parameters)
+        }
+        return self.finishFlightToolResult(toolCall, userText, result)
+      })
+      .catch(function (err) {
+        console.log('[DEBUG-FLIGHT] search error: ' + (err && err.message ? err.message : err))
+        if (!self.pageActive) return
+        return self.finishFlightToolResult(
+          toolCall,
+          userText,
+          flightFallbackData.buildFallbackResult(toolCall.parameters)
+        )
+      })
+  },
+
+  finishFlightToolResult(toolCall, userText, result) {
+    var self = this
+    var spokenSummary = self.buildFlightSummary(result)
+    var listSpeech = flightResultSummary.buildFlightListSpeech(result)
+    result.summary = spokenSummary
+    return flightStore.save(result)
+      .then(function (resultId) {
+        if (!self.pageActive) return
+        self.aiReply = spokenSummary
+        self.conversationHistory = conversationMemory.appendTurn(
+          self.conversationHistory,
+          userText || toolCall.userText,
+          spokenSummary,
+          { maxTurns: 8, maxChars: 4000 }
+        )
+        router.push({
+          uri: '/pages/FlightResults',
+          params: flightStore.buildRouteParams(resultId, result)
+        })
+        self.speakReply(listSpeech)
+      })
+  },
+
+  buildFlightFunctionPayload(result) {
+    var flights = (result.flights || []).slice(0, 5).map(function (flight) {
+      return {
+        flight_number: flight.flightNumber,
+        airline: flight.airline,
+        departure_time: flight.departureTime,
+        arrival_time: flight.arrivalTime,
+        lowest_price_cny: flight.lowestPrice
+      }
+    })
+    return {
+      query: result.query,
+      count: (result.flights || []).length,
+      flights: flights,
+      warnings: result.warnings || [],
+      instruction: '请只概括数量、最早航班和最低价格，不要编造未提供的信息。价格以供应商页面为准。'
+    }
+  },
+
+  buildFlightSummary(result) {
+    return flightResultSummary.buildFlightSummary(result)
+  },
+
+  tryHandleLocalFlightIntent(text, originalText) {
+    var intent = airportIntent.detectFallbackIntent(text || '')
+    var action = (intent && intent.type) || 'unknown'
+    var reply = ''
+    if (action === 'flight_detail') {
+      this.handleLocalFlightReplyPromise(
+        originalText || text,
+        flightStore.buildFlightDetailAnswerAsync(intent)
+      )
+      return true
+    } else if (action === 'select_flight') {
+      this.handleLocalFlightSelection(intent, originalText || text)
+      return true
+      /*
+      var selected = flightStore.selectFlight(intent || {})
+      if (selected) {
+        reply = '已选择' + (selected.airline || '') + (selected.flightNumber || '') + '，你可以在导航中询问还有多久起飞。'
+      } else {
+        reply = '暂时没有可选择的航班，请先查询航班。'
+      }
+      */
+    } else if (action === 'flight_countdown') {
+      this.replySelectedFlightCountdown(originalText || text)
+      return true
+    } else {
+      return false
+    }
+    this.aiReply = reply
+    this.conversationHistory = conversationMemory.appendTurn(
+      this.conversationHistory,
+      originalText || text,
+      reply,
+      { maxTurns: 8, maxChars: 4000 }
+    )
+    this.speakReply(reply)
+    return true
+  },
+
+  /*
+  handleLocalFlightReplyPromise(userText, promise) {
+    var self = this
+    promise
+      .then(function (reply) {
+        if (!self.pageActive) return
+        self.aiReply = reply
+        self.conversationHistory = conversationMemory.appendTurn(
+          self.conversationHistory,
+          userText,
+          reply,
+          { maxTurns: 8, maxChars: 4000 }
+        )
+        self.speakReply(reply)
+      })
+      .catch(function (err) {
+        console.log('[DEBUG-FLIGHT] local reply error: ' + (err && err.message ? err.message : err))
+        if (self.pageActive) {
+          self.failConversation('鑸彮淇℃伅鏌ヨ澶辫触锛岃閲嶈瘯銆?)
+        }
+      })
+  },
+
+  handleLocalFlightSelection(intent, userText) {
+    var self = this
+    flightStore.selectFlightAsync(intent || {})
+      .then(function (selected) {
+        if (!self.pageActive) return
+        var reply = ''
+        if (selected) {
+          reply = '宸查€夋嫨' + (selected.airline || '') + (selected.flightNumber || '') + '锛屼綘鍙互鍦ㄥ鑸腑璇㈤棶杩樻湁澶氫箙璧烽銆?
+        } else {
+          reply = '鏆傛椂娌℃湁鍙€夋嫨鐨勮埅鐝紝璇峰厛鏌ヨ鑸彮銆?
+        }
+        self.aiReply = reply
+        self.conversationHistory = conversationMemory.appendTurn(
+          self.conversationHistory,
+          userText,
+          reply,
+          { maxTurns: 8, maxChars: 4000 }
+        )
+        self.speakReply(reply)
+      })
+      .catch(function (err) {
+        console.log('[DEBUG-FLIGHT] local selection error: ' + (err && err.message ? err.message : err))
+        if (self.pageActive) {
+          self.failConversation('鑸彮閫夋嫨澶辫触锛岃閲嶈瘯銆?)
+        }
+      })
+  },
+
+  */
+
+  handleLocalFlightReplyPromise(userText, promise) {
+    var self = this
+    promise
+      .then(function (reply) {
+        if (!self.pageActive) return
+        self.aiReply = reply
+        self.conversationHistory = conversationMemory.appendTurn(
+          self.conversationHistory,
+          userText,
+          reply,
+          { maxTurns: 8, maxChars: 4000 }
+        )
+        self.speakReply(reply)
+      })
+      .catch(function (err) {
+        console.log('[DEBUG-FLIGHT] local reply error: ' + (err && err.message ? err.message : err))
+        if (self.pageActive) {
+          self.failConversation('\u822a\u73ed\u4fe1\u606f\u67e5\u8be2\u5931\u8d25\uff0c\u8bf7\u91cd\u8bd5\u3002')
+        }
+      })
+  },
+
+  handleLocalFlightSelection(intent, userText) {
+    var self = this
+    flightStore.selectFlightAsync(intent || {})
+      .then(function (selected) {
+        if (!self.pageActive) return
+        var reply = selected
+          ? '\u5df2\u9009\u62e9' + (selected.airline || '') + (selected.flightNumber || '') + '\uff0c\u4f60\u53ef\u4ee5\u5728\u5bfc\u822a\u4e2d\u8be2\u95ee\u8fd8\u6709\u591a\u4e45\u8d77\u98de\u3002'
+          : '\u6682\u65f6\u6ca1\u6709\u53ef\u9009\u62e9\u7684\u822a\u73ed\uff0c\u8bf7\u5148\u67e5\u8be2\u822a\u73ed\u3002'
+        self.aiReply = reply
+        self.conversationHistory = conversationMemory.appendTurn(
+          self.conversationHistory,
+          userText,
+          reply,
+          { maxTurns: 8, maxChars: 4000 }
+        )
+        self.speakReply(reply)
+      })
+      .catch(function (err) {
+        console.log('[DEBUG-FLIGHT] local selection error: ' + (err && err.message ? err.message : err))
+        if (self.pageActive) {
+          self.failConversation('\u822a\u73ed\u9009\u62e9\u5931\u8d25\uff0c\u8bf7\u91cd\u8bd5\u3002')
+        }
+      })
+  },
+
+  replySelectedFlightCountdown(text) {
+    var self = this
+    flightStore.buildSelectedFlightCountdownAsync(new Date())
+      .then(function (reply) {
+        if (!self.pageActive) return
+        self.aiReply = reply
+        self.conversationHistory = conversationMemory.appendTurn(
+          self.conversationHistory,
+          text,
+          reply,
+          { maxTurns: 8, maxChars: 4000 }
+        )
+        self.speakReply(reply)
+      })
+      .catch(function (err) {
+        console.log('[DEBUG-FLIGHT] countdown restore error: ' + (err && err.message ? err.message : err))
+        if (self.pageActive) {
+          self.failConversation('航班时间查询失败，请重新选择航班。')
+        }
+      })
+  },
+
+  speakNotice(text) {
+    var self = this
+    this.noticeSequence += 1
+    var noticeId = this.noticeSequence
+    aiApi.tts(text)
+      .then(function (result) {
+        if (!self.pageActive || self.noticeSequence !== noticeId || self.voiceState !== 'thinking') {
+          return
+        }
+        if (!result || !result.audio) {
+          throw new Error('TTS returned no audio')
+        }
+        return self.playAudio(result.audio)
+      })
+      .catch(function (err) {
+        console.log('[DEBUG-TTS] notice playback error: ' + (err && err.message ? err.message : err))
+      })
+  },
+
+  speakReply(text) {
+    var self = this
+    this.noticeSequence += 1
+    this.voiceState = 'speaking'
+    this.statusText = '正在为你播报'
+    this.stateDetail = '播报结束后可以继续提问'
+    this.buttonText = '播报中'
+
+    aiApi.tts(text)
+      .then(function (result) {
+        if (!self.pageActive) return
+        if (!result || !result.audio) {
+          throw new Error('TTS returned no audio')
+        }
+        return self.playAudio(result.audio)
+      })
+      .then(function () {
+        if (self.pageActive) {
+          self.finishConversation()
+        }
+      })
+      .catch(function (err) {
+        console.log('[DEBUG-TTS] playback error: ' + (err && err.message ? err.message : err))
+        if (self.pageActive) {
+          self.failConversation('语音播报失败，可以再次提问')
+        }
+      })
+  },
+
+  playAudio(base64Wav) {
+    var self = this
+    return new Promise(function (resolve, reject) {
+      try {
+        var audio = require('@system.audio')
+        var fs = require('@system.file')
+        var buffer = new Uint8Array(self.base64ToArrayBuffer(base64Wav))
+        self.playbackSequence += 1
+        var playbackId = self.playbackSequence
+        var previousPath = self.activeAudioPath
+        var tempPath =
+          'internal://cache/assistant_voice_' + Date.now() + '_' + playbackId + '.wav'
+
+        self.activePlaybackId = playbackId
+        self.activeAudioPath = tempPath
+        audio.onended = function () {}
+        audio.onerror = function () {}
+        try {
+          audio.stop()
+        } catch (stopError) {
+          console.log('[DEBUG-AUDIO] stop previous playback failed: ' + stopError.message)
+        }
+        self.deleteAudioCache(previousPath)
+        console.log('[DEBUG-AUDIO] playback ' + playbackId + ', path=' + tempPath)
+
+        fs.writeArrayBuffer({
+          uri: tempPath,
+          buffer: buffer,
+          success: function () {
+            if (self.activePlaybackId !== playbackId) {
+              self.deleteAudioCache(tempPath)
+              reject(new Error('Playback superseded'))
+              return
+            }
+            audio.src = tempPath
+            audio.streamType = 'music'
+            audio.notificationVisible = false
+            audio.onended = function () {
+              if (self.activePlaybackId !== playbackId) return
+              audio.onended = function () {}
+              audio.onerror = function () {}
+              self.activeAudioPath = ''
+              self.deleteAudioCache(tempPath)
+              resolve()
+            }
+            audio.onerror = function () {
+              if (self.activePlaybackId !== playbackId) return
+              audio.onended = function () {}
+              audio.onerror = function () {}
+              self.activeAudioPath = ''
+              self.deleteAudioCache(tempPath)
+              reject(new Error('Audio playback failed'))
+            }
+            audio.play()
+          },
+          fail: function (err) {
+            if (self.activePlaybackId === playbackId) {
+              self.activeAudioPath = ''
+            }
+            self.deleteAudioCache(tempPath)
+            reject(new Error('Write audio failed: ' + JSON.stringify(err)))
+          }
+        })
+      } catch (e) {
+        reject(e)
+      }
+    })
+  },
+
+  deleteAudioCache(uri) {
+    if (!uri) return
+    try {
+      var fs = require('@system.file')
+      fs.delete({
+        uri: uri,
+        fail: function (err, code) {
+          if (code !== 301) {
+            console.log('[DEBUG-AUDIO] delete cache fail, code=' + code + ': ' + JSON.stringify(err))
+          }
+        }
+      })
+    } catch (e) {
+      console.log('[DEBUG-AUDIO] delete cache unavailable: ' + e.message)
+    }
+  },
+
+  finishConversation() {
+    this.voiceState = 'idle'
+    this.isRecording = false
+    this.isBusy = false
+    this.statusText = '点击中央按钮继续对话'
+    this.stateDetail = '也可以进入 AR 导航'
+    this.buttonText = '说话'
+  },
+
+  failConversation(message) {
+    this.voiceState = 'failed'
+    this.isRecording = false
+    this.isBusy = false
+    this.statusText = message
+    this.stateDetail = '点击中央按钮重新尝试'
+    this.buttonText = '重试'
+    $utils.showToast(message)
+  },
+
+  openNavigation() {
+    if (this.isRecording || this.isBusy) {
+      $utils.showToast('请先完成当前语音对话')
+      return
+    }
+    router.push({
+      uri: '/pages/DemoDetail'
+    })
+  },
+
+  base64ToArrayBuffer(base64) {
+    var chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+    var clean = base64.replace(/[^A-Za-z0-9+/=]/g, '')
+    var len = clean.length
+    var padding = 0
+    if (len > 0 && clean.charAt(len - 1) === '=') padding++
+    if (len > 1 && clean.charAt(len - 2) === '=') padding++
+
+    var byteLen = (len * 3) / 4 - padding
+    var buffer = new ArrayBuffer(byteLen)
+    var bytes = new Uint8Array(buffer)
+    var p = 0
+
+    for (var i = 0; i < len; i += 4) {
+      var a = chars.indexOf(clean.charAt(i))
+      var b = chars.indexOf(clean.charAt(i + 1))
+      var c = clean.charAt(i + 2) === '=' ? 64 : chars.indexOf(clean.charAt(i + 2))
+      var d = clean.charAt(i + 3) === '=' ? 64 : chars.indexOf(clean.charAt(i + 3))
+
+      bytes[p++] = (a << 2) | (b >> 4)
+      if (c !== 64) bytes[p++] = ((b & 0xf) << 4) | (c >> 2)
+      if (d !== 64) bytes[p++] = ((c & 0x3) << 6) | d
+    }
+
+    return buffer
+  }
+}
+</script>
+
+<style lang="less">
+@import './../../assets/styles/style.less';
+
+.page {
+  width: 100%;
+  height: 100%;
+  background-color: #f4f7f6;
+  flex-direction: column;
+}
+
+.header {
+  width: 100%;
+  height: 104px;
+  padding-left: 24px;
+  padding-right: 24px;
+  padding-top: 24px;
+  flex-direction: column;
+}
+
+.brand {
+  font-size: 28px;
+  font-weight: 700;
+  color: #151918;
+}
+
+.subtitle {
+  margin-top: 6px;
+  font-size: 14px;
+  color: #66706d;
+}
+
+.conversation {
+  width: 100%;
+  height: 178px;
+  padding-left: 24px;
+  padding-right: 24px;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.message-block {
+  width: 100%;
+  padding-top: 10px;
+  padding-bottom: 10px;
+  border-bottom-width: 1px;
+  border-color: #dce3e1;
+  flex-direction: column;
+}
+
+.assistant-block {
+  border-bottom-width: 0;
+}
+
+.message-label {
+  font-size: 12px;
+  color: #16836f;
+}
+
+.user-message,
+.assistant-message {
+  margin-top: 5px;
+  font-size: 16px;
+  line-height: 23px;
+  color: #1c2422;
+}
+
+.assistant-message {
+  color: #394340;
+}
+
+.voice-stage {
+  width: 100%;
+  height: 0;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+}
+
+.state-text {
+  font-size: 18px;
+  font-weight: 700;
+  color: #1a211f;
+}
+
+.voice-halo {
+  width: 188px;
+  height: 188px;
+  margin-top: 22px;
+  border-radius: 94px;
+  background-color: #dfe7e4;
+  align-items: center;
+  justify-content: center;
+}
+
+.voice-halo-active {
+  background-color: #f0d7d9;
+}
+
+.voice-button {
+  width: 154px;
+  height: 154px;
+  border-radius: 77px;
+  background-color: #111514;
+  align-items: center;
+  justify-content: center;
+}
+
+.voice-button-recording {
+  background-color: #c8353e;
+}
+
+.voice-button-busy {
+  background-color: #4b5451;
+}
+
+.voice-button-text {
+  font-size: 22px;
+  font-weight: 700;
+  color: #ffffff;
+}
+
+.state-detail {
+  margin-top: 20px;
+  font-size: 13px;
+  color: #75807d;
+}
+
+.bottom-actions {
+  width: 100%;
+  height: 86px;
+  padding-left: 24px;
+  padding-right: 24px;
+  padding-top: 12px;
+  padding-bottom: 18px;
+}
+
+.navigation-button {
+  width: 100%;
+  height: 52px;
+  border-radius: 6px;
+  background-color: #0d7664;
+  color: #ffffff;
+  font-size: 17px;
+  font-weight: 700;
+}
+</style>

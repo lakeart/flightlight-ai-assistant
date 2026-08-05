@@ -1,0 +1,1887 @@
+<template>
+  <div class="page">
+    <div class="camera-stage">
+      <camera
+        id="arCamera"
+        class="camera-feed"
+        deviceposition="back"
+        flash="off"
+        framesize="low"
+        onerror="onCameraError"
+        oncamerainitdone="onCameraReady"
+        oncameraframe="onCameraFrame"
+      ></camera>
+
+      <div class="overlay-root">
+        <div class="camera-mask" if="{{ !cameraReady }}">
+          <text class="camera-mask-title">{{ cameraStatus }}</text>
+          <text class="camera-mask-subtitle">请允许相机权限以开启实时 AR 导航</text>
+        </div>
+
+        <div class="top-layer">
+          <div class="top-hud">
+            <div class="brand-box">
+              <text class="brand">航途有光</text>
+              <text class="mode">实时相机 AR 导航</text>
+            </div>
+            <div class="status-pill">
+              <text class="status-dot">●</text>
+              <text class="status-text">{{ sensorStatus }}</text>
+            </div>
+          </div>
+        </div>
+
+        <div class="turn-layer">
+          <div class="turn-banner">
+            <div class="turn-icon-box">
+              <text class="turn-icon">{{ arrowSymbol }}</text>
+            </div>
+            <text class="turn-main">{{ bannerInstruction }}</text>
+            <text class="turn-exit">退出</text>
+          </div>
+        </div>
+
+        <div class="middle-layer">
+          <div class="side-column">
+            <div class="compass-card">
+              <text class="compass-value">{{ headingText }}</text>
+              <text class="compass-label">罗盘朝向</text>
+            </div>
+          </div>
+
+          <div class="path-rail">
+            <div class="ar-reticle">
+              <div class="reticle-line"></div>
+              <text class="reticle-text">将手机对准前方通道</text>
+            </div>
+
+            <div class="guide-path {{ guideShapeClass }}" style="left: {{ pathRailLeft }}px; transform: rotate({{ guideRotation }}deg);">
+              <div class="path-chevron path-chevron-1">
+                <div class="chevron-wing wing-left"></div>
+                <div class="chevron-wing wing-right"></div>
+              </div>
+              <div class="path-chevron path-chevron-2">
+                <div class="chevron-wing wing-left"></div>
+                <div class="chevron-wing wing-right"></div>
+              </div>
+              <div class="path-chevron path-chevron-3">
+                <div class="chevron-wing wing-left"></div>
+                <div class="chevron-wing wing-right"></div>
+              </div>
+              <div class="path-chevron path-chevron-4">
+                <div class="chevron-wing wing-left"></div>
+                <div class="chevron-wing wing-right"></div>
+              </div>
+              <div class="path-chevron path-chevron-5">
+                <div class="chevron-wing wing-left"></div>
+                <div class="chevron-wing wing-right"></div>
+              </div>
+              <div class="path-chevron path-chevron-6">
+                <div class="chevron-wing wing-left"></div>
+                <div class="chevron-wing wing-right"></div>
+              </div>
+              <div class="path-chevron path-chevron-7">
+                <div class="chevron-wing wing-left"></div>
+                <div class="chevron-wing wing-right"></div>
+              </div>
+            </div>
+
+            <div class="target-bubble" style="left: {{ targetRailLeft }}px;">
+              <text class="target-name">{{ destinationName }}</text>
+              <text class="target-distance">{{ distanceText }}</text>
+            </div>
+          </div>
+
+          <div class="side-column side-column-right">
+            <div class="distance-card">
+              <text class="distance-value">{{ distanceText }}</text>
+              <text class="distance-label">前往 {{ destinationName }}</text>
+            </div>
+          </div>
+        </div>
+
+        <div class="bottom-layer">
+          <div class="bottom-hud">
+            <div class="metric">
+              <text class="metric-value">{{ headingText }}</text>
+              <text class="metric-label">当前朝向</text>
+            </div>
+            <div class="metric">
+              <text class="metric-value">{{ distanceText }}</text>
+              <text class="metric-label">剩余距离</text>
+            </div>
+            <div class="metric">
+              <text class="metric-value">{{ frameText }}</text>
+              <text class="metric-label">相机帧</text>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="guide-card">
+        <text class="panel-label">AI 语音导航</text>
+        <text class="guide-text">{{ guideText }}</text>
+      </div>
+
+      <div class="action-row">
+        <div class="voice-button {{ pressing ? 'voice-button-active' : '' }}" onclick="onVoiceClick">
+          <text class="voice-icon">{{ pressing ? '■' : '●' }}</text>
+        </div>
+        <input class="secondary-btn" type="button" value="重播" onclick="repeatVoice" />
+        <input class="primary-btn" type="button" value="已到达" onclick="markArrived" />
+      </div>
+    </div>
+  </div>
+</template>
+
+<script>
+import router from '@system.router'
+import aiApi from './../../helper/apis/ai'
+const arNavigation = require('./../../helper/arNavigation')
+const airportIntent = require('./../../helper/airportIntent')
+const flightStore = require('./../../helper/flightStore')
+const speechQueue = require('./../../helper/speechQueue')
+const conversationMemory = require('./../../helper/conversationMemory')
+
+export default {
+  private: {
+    cameraReady: false,
+    cameraStatus: '相机初始化中',
+    sensorStatus: '传感器连接中',
+    pressing: false,
+    screenWidth: 360,
+    screenHeight: 640,
+    destinationInput: '',
+    destinationName: 'G18 登机口',
+    guideText: '请设置或选择目的地。AR 引导带会叠加在实时相机画面中，引导你完成检票、安检到登机的流程。',
+    heading: 0,
+    headingText: '0°',
+    targetHeading: 315,
+    currentDistance: 260,
+    currentX: 0,
+    currentY: 0,
+    destinationX: -70,
+    destinationY: 250,
+    originLatitude: 0,
+    originLongitude: 0,
+    currentLatitude: 0,
+    currentLongitude: 0,
+    destinationLatitude: 0,
+    destinationLongitude: 0,
+    currentAccuracy: 0,
+    gpsReady: false,
+    gpsSubscribed: false,
+    gpsTimer: null,
+    lastGpsAt: 0,
+    gpsStaleMs: 8000,
+    remainingMeters: 260,
+    distanceText: '260 米',
+    stepBase: -1,
+    lastStepCount: -1,
+    frameCount: 0,
+    frameText: '待启动',
+    pathRailLeft: 50,
+    targetRailLeft: 224,
+    guideRotation: 0,
+    guideShapeClass: 'guide-straight',
+    turnDistanceText: '',
+    routeWaypoints: [],
+    activeRouteIndex: 0,
+    speechState: null,
+    navigationSpeechMuted: false,
+    arrowSymbol: '↑',
+    turnInstruction: '直行',
+    bannerInstruction: '直行 30 米',
+    lastSpeakAt: 0,
+    ttsQueue: null,
+    speechPlaybackId: 0,
+    activeSpeechPath: '',
+    currentSpeechReject: null,
+    navigationHistory: [],
+    destinationMap: {
+      ticket: {
+        name: 'A12 检票口',
+        x: 20,
+        y: 118,
+        heading: 10,
+        distance: 120,
+        guide: '目的地已设置为 A12 检票口。请沿相机画面中央的 AR 引导带向前，准备完成检票。'
+      },
+      security: {
+        name: '3 号安检通道',
+        x: 122,
+        y: 135,
+        heading: 42,
+        distance: 180,
+        guide: '目的地已设置为 3 号安检通道。请跟随 AR 引导带，靠右进入安检区域。'
+      },
+      boarding: {
+        name: 'G18 登机口',
+        x: -70,
+        y: 250,
+        heading: 315,
+        distance: 260,
+        guide: '目的地已设置为 G18 登机口。通过安检后继续前进，按 AR 引导带左转前往登机口。'
+      }
+    }
+  },
+
+  onInit() {
+    this.initSpeechQueue()
+    this.$page.setTitleBar({ text: 'AR 导航' })
+    if (this.$page.setMeta) {
+      this.$page.setMeta({
+        title: 'AR 导航',
+        description: '机场实时相机 AR 导航'
+      })
+    }
+    this.initDeviceMetrics()
+    this.destinationInput = this.destinationName
+    this.applyKnownDestination(this.destinationMap.boarding, false)
+    this.startLocationTracking()
+    this.startSensors()
+    this.speakReply(this.guideText)
+  },
+
+  onDestroy() {
+    this.stopSensors()
+    this.stopLocationTracking()
+    this.stopCurrentSpeech()
+  },
+
+  initDeviceMetrics() {
+    var self = this
+    try {
+      var device = require('@system.device')
+      device.getInfo({
+        success: function (data) {
+          self.screenWidth = data.windowWidth || data.screenWidth || 360
+          self.screenHeight = data.windowHeight || data.screenHeight || 640
+          self.updateArGuidance()
+        },
+        fail: function (err) {
+          console.log('[DEBUG-AR] device info fail: ' + JSON.stringify(err))
+          self.updateArGuidance()
+        }
+      })
+    } catch (e) {
+      console.log('[DEBUG-AR] device info unavailable: ' + e.message)
+      this.updateArGuidance()
+    }
+  },
+
+  onCameraReady(e) {
+    console.log('[DEBUG-AR] camera ready: ' + JSON.stringify(e))
+    this.cameraReady = true
+    this.cameraStatus = '相机已开启'
+    this.frameText = '运行中'
+  },
+
+  onCameraError(e) {
+    console.log('[DEBUG-AR] camera error: ' + JSON.stringify(e))
+    this.cameraReady = false
+    this.cameraStatus = '相机不可用'
+    this.guideText = '无法开启相机，请在系统权限中允许相机访问。'
+    $utils.showToast('请允许相机权限')
+  },
+
+  onCameraFrame(e) {
+    this.frameCount += 1
+    if (this.frameCount % 15 === 0) {
+      this.frameText = '实时'
+      console.log('[DEBUG-AR] camera frame: ' + (e && e.width) + 'x' + (e && e.height))
+    }
+  },
+
+  startLocationTracking() {
+    var self = this
+    this.stopLocationTracking()
+    try {
+      var geolocation = require('@system.geolocation')
+      if (geolocation.subscribe) {
+        geolocation.subscribe({
+          coorType: 'gcj02',
+          coordType: 'gcj02',
+          success: function (data) {
+            self.updateGpsPosition(data)
+          },
+          callback: function (data) {
+            self.updateGpsPosition(data)
+          },
+          fail: function (err, code) {
+            console.log('[DEBUG-GPS] subscribe fail, code=' + code + ': ' + JSON.stringify(err))
+            self.startGpsPolling()
+          }
+        })
+        this.gpsSubscribed = true
+        this.sensorStatus = '等待 GPS'
+        return
+      }
+    } catch (e) {
+      console.log('[DEBUG-GPS] subscribe unavailable: ' + e.message)
+    }
+    this.startGpsPolling()
+  },
+
+  startGpsPolling() {
+    var self = this
+    this.requestGpsLocation()
+    this.gpsTimer = setInterval(function () {
+      self.requestGpsLocation()
+    }, 3000)
+  },
+
+  stopLocationTracking() {
+    if (this.gpsTimer) {
+      clearInterval(this.gpsTimer)
+      this.gpsTimer = null
+    }
+    if (this.gpsSubscribed) {
+      try {
+        var geolocation = require('@system.geolocation')
+        if (geolocation.unsubscribe) {
+          geolocation.unsubscribe()
+        }
+      } catch (e) {
+        console.log('[DEBUG-GPS] unsubscribe failed: ' + e.message)
+      }
+      this.gpsSubscribed = false
+    }
+  },
+
+  requestGpsLocation() {
+    var self = this
+    try {
+      var geolocation = require('@system.geolocation')
+      geolocation.getLocation({
+        timeout: 5000,
+        coorType: 'gcj02',
+        coordType: 'gcj02',
+        success: function (data) {
+          self.updateGpsPosition(data)
+        },
+        fail: function (err, code) {
+          console.log('[DEBUG-GPS] getLocation fail, code=' + code + ': ' + JSON.stringify(err))
+          if (!self.gpsReady) {
+            self.sensorStatus = '等待 GPS'
+          }
+        }
+      })
+    } catch (e) {
+      console.log('[DEBUG-GPS] geolocation unavailable: ' + e.message)
+      this.sensorStatus = 'GPS 不可用'
+    }
+  },
+
+  updateGpsPosition(data) {
+    if (!data || !data.latitude || !data.longitude) return
+    this.currentLatitude = data.latitude
+    this.currentLongitude = data.longitude
+    this.currentAccuracy = data.accuracy || 0
+    this.lastGpsAt = Date.now()
+
+    if (!this.gpsReady) {
+      this.originLatitude = data.latitude
+      this.originLongitude = data.longitude
+      this.gpsReady = true
+      this.ensureDestinationGps()
+    }
+
+    var point = this.gpsToLocal(data.latitude, data.longitude)
+    this.currentX = point.x
+    this.currentY = point.y
+    this.sensorStatus = this.currentAccuracy ? 'GPS ±' + Math.round(this.currentAccuracy) + 'm' : 'GPS 定位'
+    this.updateRouteVector()
+  },
+
+  gpsToLocal(latitude, longitude) {
+    var radius = 6371000
+    var lat0 = (this.originLatitude * Math.PI) / 180
+    var dx = ((longitude - this.originLongitude) * Math.PI / 180) * radius * Math.cos(lat0)
+    var dy = ((latitude - this.originLatitude) * Math.PI / 180) * radius
+    return { x: dx, y: dy }
+  },
+
+  localToGps(x, y) {
+    var radius = 6371000
+    var lat0 = (this.originLatitude * Math.PI) / 180
+    var latitude = this.originLatitude + (y / radius) * 180 / Math.PI
+    var longitude = this.originLongitude + (x / (radius * Math.cos(lat0))) * 180 / Math.PI
+    return { latitude: latitude, longitude: longitude }
+  },
+
+  ensureDestinationGps() {
+    if (!this.gpsReady || this.destinationLatitude || this.destinationLongitude) return
+    var gps = this.localToGps(this.destinationX, this.destinationY)
+    this.destinationLatitude = gps.latitude
+    this.destinationLongitude = gps.longitude
+  },
+
+  setDestinationFromGps(latitude, longitude, name) {
+    this.destinationLatitude = latitude
+    this.destinationLongitude = longitude
+    this.destinationName = name
+    if (this.gpsReady) {
+      var point = this.gpsToLocal(latitude, longitude)
+      this.destinationX = point.x
+      this.destinationY = point.y
+      this.routeWaypoints = [
+        {
+          name: name,
+          x: this.destinationX,
+          y: this.destinationY
+        }
+      ]
+      this.navigationSpeechMuted = true
+      this.updateRouteVector()
+      this.navigationSpeechMuted = false
+    }
+  },
+
+  startSensors() {
+    var self = this
+    var ok = false
+    try {
+      var sensor = require('@system.sensor')
+      sensor.subscribeCompass({
+        reserved: true,
+        callback: function (ret) {
+          ok = true
+          self.heading = self.normalizeHeading(ret.direction)
+          self.headingText = Math.round(self.heading) + '°'
+          if (!self.gpsReady) {
+            self.sensorStatus = '罗盘定位'
+          }
+          self.updateRouteVector()
+        }
+      })
+
+      sensor.subscribeStepCounter({
+        reserved: true,
+        callback: function (ret) {
+          if (self.stepBase < 0) {
+            self.stepBase = ret.steps || 0
+            self.lastStepCount = ret.steps || 0
+            return
+          }
+          var currentSteps = ret.steps || 0
+          var deltaSteps = Math.max(0, currentSteps - self.lastStepCount)
+          self.lastStepCount = currentSteps
+          if (!self.gpsReady || Date.now() - self.lastGpsAt > self.gpsStaleMs) {
+            self.moveBySteps(deltaSteps)
+            self.updateRouteVector()
+          }
+        }
+      })
+    } catch (e) {
+      console.log('[DEBUG-AR] sensor unavailable: ' + e.message)
+      this.sensorStatus = '传感器不可用'
+      this.guideText = '当前设备未开放罗盘或计步器，无法计算实时 AR 方向。'
+    }
+    setTimeout(function () {
+      if (!ok && self.sensorStatus === '传感器连接中') {
+        self.sensorStatus = '等待罗盘'
+      }
+    }, 1500)
+  },
+
+  stopSensors() {
+    try {
+      var sensor = require('@system.sensor')
+      sensor.unsubscribeCompass()
+      sensor.unsubscribeStepCounter()
+    } catch (e) {
+      console.log('[DEBUG-AR] stop sensors failed: ' + e.message)
+    }
+  },
+
+  normalizeHeading(value) {
+    if (value === undefined || value === null) return 0
+    var degree = Math.abs(value) <= 7 ? (value * 180) / Math.PI : value
+    while (degree < 0) degree += 360
+    while (degree >= 360) degree -= 360
+    return degree
+  },
+
+  angleDelta(from, to) {
+    var delta = to - from
+    while (delta > 180) delta -= 360
+    while (delta < -180) delta += 360
+    return delta
+  },
+
+  moveBySteps(deltaSteps) {
+    if (!deltaSteps) return
+    var point = arNavigation.moveBySteps(
+      { x: this.currentX, y: this.currentY },
+      this.heading,
+      deltaSteps
+    )
+    this.currentX = point.x
+    this.currentY = point.y
+  },
+
+  bearingToTarget() {
+    var dx = this.destinationX - this.currentX
+    var dy = this.destinationY - this.currentY
+    var degree = (Math.atan2(dx, dy) * 180) / Math.PI
+    return this.normalizeHeading(degree)
+  },
+
+  distanceToTarget() {
+    var dx = this.destinationX - this.currentX
+    var dy = this.destinationY - this.currentY
+    return Math.max(0, Math.round(Math.sqrt(dx * dx + dy * dy)))
+  },
+
+  legacyUpdateRouteVector() {
+    if (this.gpsReady && this.destinationLatitude && this.destinationLongitude) {
+      var target = this.gpsToLocal(this.destinationLatitude, this.destinationLongitude)
+      this.destinationX = target.x
+      this.destinationY = target.y
+    }
+    this.targetHeading = this.bearingToTarget()
+    this.remainingMeters = this.distanceToTarget()
+    this.currentDistance = this.remainingMeters
+    this.updateDistanceText()
+    this.updateArGuidance()
+  },
+
+  legacyUpdateArGuidance() {
+    var delta = this.angleDelta(this.heading, this.targetHeading)
+    var offset = Math.max(-28, Math.min(28, Math.round(delta * 0.2)))
+    this.pathRailLeft = Math.max(2, Math.min(58, 30 + offset))
+    this.targetRailLeft = Math.max(42, Math.min(236, 139 + Math.round(offset * 0.9)))
+
+    if (Math.abs(delta) <= 14) {
+      this.arrowSymbol = '↑'
+      this.turnInstruction = '直行'
+    } else if (delta > 0) {
+      this.arrowSymbol = '↗'
+      this.turnInstruction = delta > 45 ? '向右转' : '右前方'
+    } else {
+      this.arrowSymbol = '↖'
+      this.turnInstruction = delta < -45 ? '向左转' : '左前方'
+    }
+
+    var nextMeters = Math.max(5, Math.min(30, this.remainingMeters))
+    if (this.remainingMeters <= 8) {
+      this.turnInstruction = '已到达'
+      this.arrowSymbol = '◎'
+      this.bannerInstruction = '已接近目的地'
+      this.guideText = '你已接近' + this.destinationName + '，请留意现场标识和工作人员指引。'
+      this.speakOnce('你已接近' + this.destinationName + '，请留意现场标识。')
+    } else if (this.turnInstruction === '直行') {
+      this.bannerInstruction = '直行 ' + nextMeters + ' 米'
+      this.guideText = '方向正确，请继续跟随相机画面中央的 AR 引导带前往' + this.destinationName + '。'
+    } else {
+      this.bannerInstruction = '直行 ' + nextMeters + ' 米后' + this.turnInstruction
+      this.guideText = '请' + this.turnInstruction + '，将手机画面中的 AR 引导带对准通道中心。'
+    }
+  },
+
+  updateDistanceText() {
+    this.distanceText = this.remainingMeters + ' 米'
+  },
+
+  getRouteWaypoints() {
+    if (this.routeWaypoints && this.routeWaypoints.length) {
+      return this.routeWaypoints
+    }
+    return [
+      {
+        name: this.destinationName,
+        x: this.destinationX,
+        y: this.destinationY
+      }
+    ]
+  },
+
+  updateRouteVector() {
+    if (
+      this.gpsReady &&
+      this.destinationLatitude &&
+      this.destinationLongitude &&
+      (!this.routeWaypoints || this.routeWaypoints.length <= 1)
+    ) {
+      var target = this.gpsToLocal(this.destinationLatitude, this.destinationLongitude)
+      this.destinationX = target.x
+      this.destinationY = target.y
+      this.routeWaypoints = [
+        {
+          name: this.destinationName,
+          x: this.destinationX,
+          y: this.destinationY
+        }
+      ]
+    }
+
+    var state = arNavigation.calculateRouteState({
+      current: { x: this.currentX, y: this.currentY },
+      heading: this.heading,
+      route: this.getRouteWaypoints(),
+      activeIndex: this.activeRouteIndex,
+      destinationName: this.destinationName
+    })
+    this.applyRouteState(state)
+  },
+
+  updateArGuidance() {
+    this.updateRouteVector()
+  },
+
+  applyRouteState(state) {
+    this.activeRouteIndex = state.activeIndex || 0
+    this.targetHeading = state.targetHeading || 0
+    this.remainingMeters = state.totalRemainingMeters || 0
+    this.currentDistance = this.remainingMeters
+    this.turnDistanceText = (state.segmentRemainingMeters || 0) + ' 米'
+    this.pathRailLeft = Math.max(20, Math.min(80, 50 + (state.pathOffset || 0)))
+    this.targetRailLeft = Math.max(132, Math.min(316, 224 + (state.targetOffset || 0)))
+    this.guideRotation = state.guideRotation || 0
+    this.guideShapeClass = state.guideShapeClass || 'guide-straight'
+    this.arrowSymbol = state.arrowSymbol || '↑'
+    this.turnInstruction = state.turnInstruction || 'straight'
+    this.bannerInstruction = state.bannerInstruction || ''
+    this.guideText = state.guideText || ''
+    this.updateDistanceText()
+    this.handleNavigationSpeech(state)
+  },
+
+  handleNavigationSpeech(state) {
+    if (this.navigationSpeechMuted) return
+    var cue = arNavigation.selectSpeechCue(state, this.speechState || {}, Date.now())
+    if (!cue || !cue.text) return
+    this.speechState = cue.nextSpeechState
+    this.speakReply(cue.text, this.getNavigationSpeechOptions(state, cue))
+  },
+
+  getNavigationSpeechOptions(state, cue) {
+    var key = cue && cue.key ? String(cue.key) : ''
+    if (state && (state.arrived || state.justAdvanced || key.indexOf('turn-now') >= 0)) {
+      return { priority: 8, interrupt: true, clearLower: true }
+    }
+    if (key.indexOf('turn') >= 0) {
+      return { priority: 6, interrupt: false, clearLower: true }
+    }
+    if (state && Math.abs(state.headingDelta || 0) > 35) {
+      return { priority: 4, interrupt: false, clearLower: true }
+    }
+    return { priority: 1, interrupt: false, clearLower: false }
+  },
+
+  resetRouteOrigin() {
+    if (this.gpsReady && this.currentLatitude && this.currentLongitude) {
+      this.originLatitude = this.currentLatitude
+      this.originLongitude = this.currentLongitude
+    }
+    this.currentX = 0
+    this.currentY = 0
+    this.destinationLatitude = 0
+    this.destinationLongitude = 0
+    this.stepBase = -1
+    this.lastStepCount = -1
+    this.activeRouteIndex = 0
+    this.speechState = {
+      lastContinueAt: Date.now(),
+      lastContinueRemaining: this.remainingMeters,
+      spokenKeys: {}
+    }
+  },
+
+  pointFromDestination(destination) {
+    return {
+      name: destination.name,
+      x: destination.x,
+      y: destination.y
+    }
+  },
+
+  buildPresetRoute(destination) {
+    var boarding = this.destinationMap.boarding
+    if (destination.name === boarding.name) {
+      return arNavigation.buildAirportRoute('gate')
+    }
+    var security = this.destinationMap.security
+    if (destination.name === security.name) {
+      return arNavigation.buildAirportRoute('security')
+    }
+    return arNavigation.buildAirportRoute('checkin')
+  },
+
+  applyKnownDestination(destination, shouldSpeak) {
+    this.destinationName = destination.name
+    this.destinationInput = destination.name
+    this.resetRouteOrigin()
+    this.destinationX = destination.x
+    this.destinationY = destination.y
+    this.routeWaypoints = this.buildPresetRoute(destination)
+    this.ensureDestinationGps()
+    this.targetHeading = destination.heading || this.bearingToTarget()
+    this.remainingMeters = destination.distance
+    this.currentDistance = destination.distance
+    this.guideText = destination.guide
+    this.navigationSpeechMuted = true
+    this.updateRouteVector()
+    this.navigationSpeechMuted = false
+    if (shouldSpeak) {
+      this.speakReply(destination.guide)
+    }
+  },
+
+  onDestinationChange(e) {
+    this.destinationInput = e.value
+  },
+
+  applyDestination() {
+    var name = (this.destinationInput || '').trim()
+    if (!name) {
+      $utils.showToast('请输入目的地')
+      return
+    }
+    var coordinate = this.parseCoordinateDestination(name)
+    if (coordinate) {
+      this.resetRouteOrigin()
+      this.setDestinationFromGps(coordinate.latitude, coordinate.longitude, name)
+      this.guideText = '目的地已设置为 GPS 坐标，AR 引导会根据实时位置和罗盘持续调整。'
+      this.speakReply(this.guideText)
+      return
+    }
+    var lower = name.toLowerCase()
+    if (lower.indexOf('a12') >= 0 || name.indexOf('检票') >= 0) {
+      this.applyKnownDestination(this.destinationMap.ticket, true)
+      return
+    }
+    if (name.indexOf('安检') >= 0 || name.indexOf('3') >= 0) {
+      this.applyKnownDestination(this.destinationMap.security, true)
+      return
+    }
+    if (lower.indexOf('g18') >= 0 || name.indexOf('登机') >= 0) {
+      this.applyKnownDestination(this.destinationMap.boarding, true)
+      return
+    }
+
+    this.destinationName = name
+    this.resetRouteOrigin()
+    this.geocodeDestination(name)
+  },
+
+  parseCoordinateDestination(text) {
+    var match = text.match(/(-?\d+(?:\.\d+)?)\s*[,，\s]\s*(-?\d+(?:\.\d+)?)/)
+    if (!match) return null
+    var first = parseFloat(match[1])
+    var second = parseFloat(match[2])
+    if (Math.abs(first) <= 90 && Math.abs(second) <= 180) {
+      return { latitude: first, longitude: second }
+    }
+    if (Math.abs(first) <= 180 && Math.abs(second) <= 90) {
+      return { latitude: second, longitude: first }
+    }
+    return null
+  },
+
+  geocodeDestination(name) {
+    var self = this
+    try {
+      var geolocation = require('@system.geolocation')
+      geolocation.geocodeQuery({
+        city: '',
+        address: name,
+        success: function (data) {
+          if (data && data.latitude && data.longitude) {
+            self.setDestinationFromGps(data.latitude, data.longitude, name)
+            self.guideText = '目的地已通过 GPS 地理编码设置为 ' + name + '，请跟随 AR 引导前进。'
+            self.speakReply(self.guideText)
+          } else {
+            self.useForwardFallbackDestination(name)
+          }
+        },
+        fail: function (err, code) {
+          console.log('[DEBUG-GPS] geocode fail, code=' + code + ': ' + JSON.stringify(err))
+          self.useForwardFallbackDestination(name)
+        }
+      })
+    } catch (e) {
+      console.log('[DEBUG-GPS] geocode unavailable: ' + e.message)
+      this.useForwardFallbackDestination(name)
+    }
+  },
+
+  useForwardFallbackDestination(name) {
+    var rad = (this.heading * Math.PI) / 180
+    this.destinationX = Math.sin(rad) * 120
+    this.destinationY = Math.cos(rad) * 120
+    this.routeWaypoints = [
+      {
+        name: name,
+        x: this.destinationX,
+        y: this.destinationY
+      }
+    ]
+    this.ensureDestinationGps()
+    this.targetHeading = this.heading
+    this.remainingMeters = 120
+    this.currentDistance = 120
+    this.updateDistanceText()
+    this.guideText = '目的地已设置为 ' + name + '。未获取到可用地图坐标，请先面向目标方向，AR 引导会结合 GPS 和罗盘持续调整。'
+    this.navigationSpeechMuted = true
+    this.updateRouteVector()
+    this.navigationSpeechMuted = false
+    this.speakReply(this.guideText)
+  },
+
+  setTicketDestination() {
+    this.applyKnownDestination(this.destinationMap.ticket, true)
+  },
+
+  setSecurityDestination() {
+    this.applyKnownDestination(this.destinationMap.security, true)
+  },
+
+  setBoardingDestination() {
+    this.applyKnownDestination(this.destinationMap.boarding, true)
+  },
+
+  markArrived() {
+    this.remainingMeters = 0
+    this.currentDistance = 0
+    this.activeRouteIndex = this.routeWaypoints && this.routeWaypoints.length ? this.routeWaypoints.length - 1 : 0
+    this.bannerInstruction = '已接近' + this.destinationName
+    this.guideText = '已标记到达 ' + this.destinationName
+    this.arrowSymbol = '◎'
+    this.guideRotation = 0
+    this.guideShapeClass = 'guide-straight'
+    this.updateDistanceText()
+    this.speakReply('已标记到达 ' + this.destinationName + '。')
+  },
+
+  repeatVoice() {
+    this.speakReply(this.guideText)
+  },
+
+  speakOnce(text) {
+    var now = Date.now()
+    if (now - this.lastSpeakAt < 7000) return
+    this.lastSpeakAt = now
+    this.speakReply(text)
+  },
+
+  onVoiceClick() {
+    console.log('[DEBUG] onVoiceClick triggered, pressing=' + this.pressing)
+    if (this.pressing) {
+      this.pressing = false
+      this.stopVoiceRecognition()
+    } else {
+      this.pressing = true
+      this.startVoiceRecognition()
+    }
+  },
+
+  startVoiceRecognition() {
+    console.log('[DEBUG] startVoiceRecognition called')
+    var self = this
+    this.pauseSpeechForRecording()
+    try {
+      var record = require('@system.record')
+      record.start({
+        duration: 60000,
+        sampleRate: 16000,
+        numberOfChannels: 1,
+        encodeBitRate: 48000,
+        format: 'aac',
+        success: function (data) {
+          self.pressing = false
+          if (data && data.uri) {
+            self.recognizeAudio(data.uri)
+          } else {
+            self.resumeSpeechAfterRecording()
+            $utils.showToast('未获取到录音，请重试')
+          }
+        },
+        fail: function (err, code) {
+          console.log('[DEBUG-ASR] record fail, code=' + code + ': ' + JSON.stringify(err))
+          self.pressing = false
+          self.resumeSpeechAfterRecording()
+          $utils.showToast('录音失败，请检查麦克风权限')
+        }
+      })
+    } catch (e) {
+      console.log('[DEBUG-ASR] record catch: ' + e.message)
+      this.pressing = false
+      this.resumeSpeechAfterRecording()
+      $utils.showToast('录音功能不可用，请重试')
+    }
+  },
+
+  stopVoiceRecognition() {
+    try {
+      var record = require('@system.record')
+      record.stop()
+    } catch (e) {
+      console.log('[DEBUG-ASR] stop record catch: ' + e.message)
+    }
+  },
+
+  recognizeAudio(uri) {
+    var self = this
+    aiApi.asr(uri)
+      .then(function (text) {
+        self.resumeSpeechAfterRecording()
+        if (text && text.trim()) {
+          self.handleVoiceCommand(text.trim())
+        } else {
+          $utils.showToast('没有识别到语音，请重试')
+        }
+      })
+      .catch(function (err) {
+        self.resumeSpeechAfterRecording()
+        console.log('[DEBUG-ASR] recognize error: ' + (err && err.message ? err.message : err))
+        $utils.showToast('语音识别失败，请重试')
+      })
+  },
+
+  legacyHandleVoiceCommand(text) {
+    var normalized = text.replace(/\s/g, '')
+    if (normalized.indexOf('重复') >= 0 || normalized.indexOf('再说') >= 0) {
+      this.repeatVoice()
+      return
+    }
+    if (normalized.indexOf('到达') >= 0 || normalized.indexOf('到了') >= 0) {
+      this.markArrived()
+      return
+    }
+    this.destinationInput = text
+    this.applyDestination()
+  },
+
+  handleVoiceCommand(text) {
+    var self = this
+    aiApi.queryRewrite(text, this.navigationHistory)
+      .then(function (rewrittenText) {
+        return airportIntent.classify(rewrittenText || text, function (prompt) {
+          return aiApi.classifyAirportIntent(prompt)
+        }).then(function (intent) {
+          self.executeAirportIntent(intent, text, rewrittenText || text)
+        })
+      })
+      .catch(function (err) {
+        console.log('[DEBUG-AI] navigation intent rewrite/classify error: ' + (err && err.message ? err.message : err))
+        self.executeAirportIntent(airportIntent.detectFallbackIntent(text), text, text)
+      })
+  },
+
+  executeAirportIntent(intent, originalText, interpretedText) {
+    var action = (intent && intent.type) || 'unknown'
+    if (action === 'repeat') {
+      this.repeatVoice()
+      return
+    }
+    if (action === 'arrived') {
+      this.markArrived()
+      return
+    }
+    if (action === 'help_phone') {
+      this.appendNavigationTurn(originalText, '正在为你打开天津滨海国际机场T2航站楼客服电话。')
+      this.openHelpPhone(intent.phone || airportIntent.HELP_PHONE)
+      return
+    }
+    if (action === 'navigate_checkin') {
+      var checkin = this.createCheckinDestination()
+      this.appendNavigationTurn(originalText, checkin.guide)
+      this.applyKnownDestination(checkin, true)
+      return
+    }
+    if (action === 'navigate_security') {
+      this.appendNavigationTurn(originalText, this.destinationMap.security.guide)
+      this.applyKnownDestination(this.destinationMap.security, true)
+      return
+    }
+    if (action === 'navigate_gate') {
+      this.appendNavigationTurn(originalText, this.destinationMap.boarding.guide)
+      this.applyKnownDestination(this.destinationMap.boarding, true)
+      return
+    }
+    if (action === 'select_flight') {
+      this.selectFlightForNavigation(intent, originalText)
+      return
+    }
+    if (action === 'flight_detail') {
+      this.speakAndRemember(originalText, flightStore.buildFlightDetailAnswer(intent))
+      return
+    }
+    if (action === 'flight_countdown') {
+      this.replySelectedFlightCountdown(originalText)
+      return
+    }
+    this.destinationInput = originalText
+    this.applyDestination()
+    this.appendNavigationTurn(originalText, this.guideText)
+  },
+
+  appendNavigationTurn(userText, assistantText) {
+    this.navigationHistory = conversationMemory.appendTurn(
+      this.navigationHistory,
+      userText,
+      assistantText,
+      { maxTurns: 3, maxChars: 1200 }
+    )
+  },
+
+  speakAndRemember(userText, reply, options) {
+    this.appendNavigationTurn(userText, reply)
+    this.speakReply(reply, options)
+  },
+
+  createCheckinDestination() {
+    var base = this.destinationMap.ticket
+    return {
+      name: '值机柜台',
+      x: base.x,
+      y: base.y,
+      heading: base.heading,
+      distance: base.distance,
+      guide: '目的地已设置为值机柜台。请跟随 AR 引导带前往值机柜台办理手续。'
+    }
+  },
+
+  openHelpPhone(phone) {
+    var cleanPhone = String(phone || airportIntent.HELP_PHONE).replace(/\D/g, '') || airportIntent.HELP_PHONE
+    this.speakReply('正在为你打开天津滨海国际机场T2航站楼客服电话。')
+    router.push({
+      uri: 'tel:' + cleanPhone
+    })
+  },
+
+  /*
+  selectFlightForNavigation(intent) {
+    var selected = flightStore.selectFlight(intent || {})
+    if (!selected) {
+      this.speakReply('暂时没有可选择的航班，请先查询航班。')
+      return
+    }
+    this.speakReply('已选择' + (selected.airline || '') + (selected.flightNumber || '') + '，你可以询问还有多久起飞。')
+  },
+
+  replySelectedFlightCountdown() {
+    var self = this
+    flightStore.buildSelectedFlightCountdownAsync(new Date())
+      .then(function (reply) {
+        self.speakReply(reply)
+      })
+      .catch(function (err) {
+        console.log('[DEBUG-FLIGHT] countdown restore error: ' + (err && err.message ? err.message : err))
+        self.speakReply('航班时间查询失败，请重新选择航班。')
+      })
+  },
+
+  selectFlightForNavigation(intent, originalText) {
+    var self = this
+    flightStore.selectFlightAsync(intent || {})
+      .then(function (selected) {
+        if (!selected) {
+          self.speakAndRemember(originalText, '鏆傛椂娌℃湁鍙€夋嫨鐨勮埅鐝紝璇峰厛鏌ヨ鑸彮銆?)
+          return
+        }
+        self.speakAndRemember(originalText, '宸查€夋嫨' + (selected.airline || '') + (selected.flightNumber || '') + '锛屼綘鍙互璇㈤棶杩樻湁澶氫箙璧烽銆?)
+      })
+      .catch(function (err) {
+        console.log('[DEBUG-FLIGHT] navigation selection error: ' + (err && err.message ? err.message : err))
+        self.speakAndRemember(originalText, '鑸彮閫夋嫨澶辫触锛岃閲嶈瘯銆?)
+      })
+    return
+    var selected = flightStore.selectFlight(intent || {})
+    if (!selected) {
+      this.speakAndRemember(originalText, '暂时没有可选择的航班，请先查询航班。')
+      return
+    }
+    this.speakAndRemember(originalText, '已选择' + (selected.airline || '') + (selected.flightNumber || '') + '，你可以询问还有多久起飞。')
+  },
+
+  */
+
+  selectFlightForNavigation(intent, originalText) {
+    var self = this
+    flightStore.selectFlightAsync(intent || {})
+      .then(function (selected) {
+        if (!selected) {
+          self.speakAndRemember(originalText, '\u6682\u65f6\u6ca1\u6709\u53ef\u9009\u62e9\u7684\u822a\u73ed\uff0c\u8bf7\u5148\u67e5\u8be2\u822a\u73ed\u3002')
+          return
+        }
+        self.speakAndRemember(
+          originalText,
+          '\u5df2\u9009\u62e9' + (selected.airline || '') + (selected.flightNumber || '') + '\uff0c\u4f60\u53ef\u4ee5\u8be2\u95ee\u8fd8\u6709\u591a\u4e45\u8d77\u98de\u3002'
+        )
+      })
+      .catch(function (err) {
+        console.log('[DEBUG-FLIGHT] navigation selection error: ' + (err && err.message ? err.message : err))
+        self.speakAndRemember(originalText, '\u822a\u73ed\u9009\u62e9\u5931\u8d25\uff0c\u8bf7\u91cd\u8bd5\u3002')
+      })
+  },
+
+  replySelectedFlightCountdown(originalText) {
+    var self = this
+    flightStore.buildSelectedFlightCountdownAsync(new Date())
+      .then(function (reply) {
+        self.speakAndRemember(originalText, reply)
+      })
+      .catch(function (err) {
+        console.log('[DEBUG-FLIGHT] countdown restore error: ' + (err && err.message ? err.message : err))
+        self.speakAndRemember(originalText, '航班时间查询失败，请重新选择航班。')
+      })
+  },
+
+  speakReply(text) {
+    var self = this
+    aiApi.tts(text)
+      .then(function (result) {
+        if (result && result.audio) {
+          self.playAudio(result.audio)
+        }
+      })
+      .catch(function (err) {
+        console.log('[DEBUG] TTS error: ' + (err && err.message ? err.message : err))
+        $utils.showToast('语音播报失败')
+      })
+  },
+
+  playAudio(base64Wav) {
+    try {
+      var audio = require('@system.audio')
+      var fs = require('@system.file')
+      var buffer = new Uint8Array(this.base64ToArrayBuffer(base64Wav))
+      var tempPath = 'internal://cache/ar_nav_voice.wav'
+
+      fs.writeArrayBuffer({
+        uri: tempPath,
+        buffer: buffer,
+        success: function () {
+          audio.src = tempPath
+          audio.streamType = 'music'
+          audio.play()
+        },
+        fail: function (err) {
+          console.log('[DEBUG] Write audio fail: ' + JSON.stringify(err))
+        }
+      })
+    } catch (e) {
+      console.log('[DEBUG] playAudio catch: ' + e.message)
+    }
+  },
+
+  initSpeechQueue() {
+    var self = this
+    this.ttsQueue = speechQueue.createSpeechQueue({
+      speak: function (item) {
+        return self.synthesizeAndPlay(item.text)
+      },
+      stop: function () {
+        self.stopCurrentSpeech()
+      }
+    })
+  },
+
+  pauseSpeechForRecording() {
+    this.navigationSpeechMuted = true
+    if (!this.ttsQueue) {
+      this.initSpeechQueue()
+    }
+    this.ttsQueue.pauseForRecording()
+  },
+
+  resumeSpeechAfterRecording() {
+    this.navigationSpeechMuted = false
+    if (this.ttsQueue) {
+      this.ttsQueue.resume()
+    }
+  },
+
+  speakReply(text, options) {
+    if (!text) return
+    if (!this.ttsQueue) {
+      this.initSpeechQueue()
+    }
+    var opts = options || {}
+    this.ttsQueue.enqueue(text, {
+      priority: opts.priority || 8,
+      interrupt: opts.interrupt !== false,
+      clearLower: opts.clearLower !== false
+    })
+  },
+
+  synthesizeAndPlay(text) {
+    var self = this
+    return aiApi.tts(text)
+      .then(function (result) {
+        if (!result || !result.audio) {
+          throw new Error('TTS returned no audio')
+        }
+        return self.playAudio(result.audio)
+      })
+      .catch(function (err) {
+        console.log('[DEBUG] TTS error: ' + (err && err.message ? err.message : err))
+        throw err
+      })
+  },
+
+  stopCurrentSpeech() {
+    this.speechPlaybackId += 1
+    if (this.currentSpeechReject) {
+      this.currentSpeechReject(new Error('Playback stopped'))
+      this.currentSpeechReject = null
+    }
+    try {
+      var audio = require('@system.audio')
+      audio.onended = function () {}
+      audio.onerror = function () {}
+      audio.stop()
+    } catch (e) {
+      console.log('[DEBUG] stop audio catch: ' + e.message)
+    }
+    this.deleteSpeechCache(this.activeSpeechPath)
+    this.activeSpeechPath = ''
+  },
+
+  playAudio(base64Wav) {
+    var self = this
+    return new Promise(function (resolve, reject) {
+      try {
+        var audio = require('@system.audio')
+        var fs = require('@system.file')
+        var buffer = new Uint8Array(self.base64ToArrayBuffer(base64Wav))
+        self.speechPlaybackId += 1
+        var playbackId = self.speechPlaybackId
+        var previousPath = self.activeSpeechPath
+        var tempPath = 'internal://cache/ar_nav_voice_' + Date.now() + '_' + playbackId + '.wav'
+
+        self.activeSpeechPath = tempPath
+        self.currentSpeechReject = reject
+        self.deleteSpeechCache(previousPath)
+        audio.onended = function () {}
+        audio.onerror = function () {}
+        try {
+          audio.stop()
+        } catch (stopError) {
+          console.log('[DEBUG] stop previous audio failed: ' + stopError.message)
+        }
+
+        fs.writeArrayBuffer({
+          uri: tempPath,
+          buffer: buffer,
+          success: function () {
+            if (self.speechPlaybackId !== playbackId) {
+              self.deleteSpeechCache(tempPath)
+              self.currentSpeechReject = null
+              reject(new Error('Playback superseded'))
+              return
+            }
+            audio.src = tempPath
+            audio.streamType = 'music'
+            audio.notificationVisible = false
+            audio.onended = function () {
+              if (self.speechPlaybackId !== playbackId) return
+              audio.onended = function () {}
+              audio.onerror = function () {}
+              self.activeSpeechPath = ''
+              self.currentSpeechReject = null
+              self.deleteSpeechCache(tempPath)
+              resolve()
+            }
+            audio.onerror = function () {
+              if (self.speechPlaybackId !== playbackId) return
+              audio.onended = function () {}
+              audio.onerror = function () {}
+              self.activeSpeechPath = ''
+              self.currentSpeechReject = null
+              self.deleteSpeechCache(tempPath)
+              reject(new Error('Audio playback failed'))
+            }
+            audio.play()
+          },
+          fail: function (err) {
+            if (self.speechPlaybackId === playbackId) {
+              self.activeSpeechPath = ''
+              self.currentSpeechReject = null
+            }
+            self.deleteSpeechCache(tempPath)
+            reject(new Error('Write audio failed: ' + JSON.stringify(err)))
+          }
+        })
+      } catch (e) {
+        reject(e)
+      }
+    })
+  },
+
+  deleteSpeechCache(uri) {
+    if (!uri) return
+    try {
+      var fs = require('@system.file')
+      fs.delete({
+        uri: uri,
+        fail: function (err, code) {
+          if (code !== 301) {
+            console.log('[DEBUG] delete speech cache fail, code=' + code + ': ' + JSON.stringify(err))
+          }
+        }
+      })
+    } catch (e) {
+      console.log('[DEBUG] delete speech cache catch: ' + e.message)
+    }
+  },
+
+  base64ToArrayBuffer(base64) {
+    var chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+    var clean = base64.replace(/[^A-Za-z0-9+/=]/g, '')
+    var len = clean.length
+    var padding = 0
+    if (len > 0 && clean.charAt(len - 1) === '=') padding++
+    if (len > 1 && clean.charAt(len - 2) === '=') padding++
+
+    var byteLen = (len * 3) / 4 - padding
+    var buffer = new ArrayBuffer(byteLen)
+    var bytes = new Uint8Array(buffer)
+    var p = 0
+
+    for (var i = 0; i < len; i += 4) {
+      var a = chars.indexOf(clean.charAt(i))
+      var b = chars.indexOf(clean.charAt(i + 1))
+      var c = clean.charAt(i + 2) === '=' ? 64 : chars.indexOf(clean.charAt(i + 2))
+      var d = clean.charAt(i + 3) === '=' ? 64 : chars.indexOf(clean.charAt(i + 3))
+
+      bytes[p++] = (a << 2) | (b >> 4)
+      if (c !== 64) bytes[p++] = ((b & 0xf) << 4) | (c >> 2)
+      if (d !== 64) bytes[p++] = ((c & 0x3) << 6) | d
+    }
+
+    return buffer
+  }
+}
+</script>
+
+<style lang="less">
+@import './../../assets/styles/style.less';
+
+.page {
+  width: 100%;
+  height: 100%;
+  background-color: #0a0f14;
+  flex-direction: column;
+}
+
+.camera-stage {
+  position: relative;
+  width: 100%;
+  height: 0;
+  flex: 1;
+  background-color: #101820;
+  overflow: hidden;
+}
+
+.camera-feed {
+  width: 100%;
+  height: 100%;
+}
+
+.overlay-root {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.camera-mask {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  background-color: #101820;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+}
+
+.camera-mask-title {
+  font-size: 22px;
+  font-weight: 700;
+  color: #ffffff;
+}
+
+.camera-mask-subtitle {
+  margin-top: 8px;
+  font-size: 13px;
+  color: rgba(255, 255, 255, 0.72);
+}
+
+.top-layer {
+  width: 100%;
+  height: 66px;
+  padding-left: 14px;
+  padding-right: 14px;
+  padding-top: 12px;
+}
+
+.top-hud {
+  width: 100%;
+  height: 48px;
+  flex-direction: row;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.brand-box {
+  flex-direction: column;
+}
+
+.brand {
+  font-size: 22px;
+  font-weight: 700;
+  color: #ffffff;
+}
+
+.mode {
+  margin-top: 3px;
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.74);
+}
+
+.status-pill {
+  height: 30px;
+  padding-left: 10px;
+  padding-right: 10px;
+  border-radius: 15px;
+  background-color: rgba(0, 0, 0, 0.48);
+  flex-direction: row;
+  align-items: center;
+}
+
+.status-dot {
+  font-size: 12px;
+  color: #33d69f;
+  margin-right: 5px;
+}
+
+.status-text {
+  font-size: 12px;
+  color: #ffffff;
+}
+
+.turn-layer {
+  position: absolute;
+  left: 0;
+  top: 66px;
+  width: 100%;
+  height: 62px;
+  align-items: center;
+}
+
+.turn-banner {
+  width: 340px;
+  height: 54px;
+  border-radius: 6px;
+  background-color: rgba(0, 0, 0, 0.72);
+  flex-direction: row;
+  align-items: center;
+}
+
+.turn-icon-box {
+  width: 54px;
+  height: 54px;
+  align-items: center;
+  justify-content: center;
+}
+
+.turn-icon {
+  font-size: 32px;
+  color: #ffffff;
+  font-weight: 700;
+}
+
+.turn-main {
+  flex: 1;
+  font-size: 18px;
+  font-weight: 700;
+  color: #ffffff;
+}
+
+.turn-exit {
+  width: 62px;
+  height: 54px;
+  text-align: center;
+  font-size: 16px;
+  color: rgba(255, 255, 255, 0.82);
+  border-left-width: 1px;
+  border-color: rgba(255, 255, 255, 0.18);
+}
+
+.middle-layer {
+  position: relative;
+  width: 100%;
+  flex: 1;
+  padding-left: 12px;
+  padding-right: 12px;
+  padding-top: 86px;
+  padding-bottom: 72px;
+  align-items: center;
+  justify-content: center;
+}
+
+.side-column {
+  position: absolute;
+  left: 12px;
+  top: 190px;
+  width: 78px;
+  height: 62px;
+  justify-content: center;
+}
+
+.side-column-right {
+  right: 12px;
+  top: 246px;
+  width: 118px;
+  align-items: flex-end;
+}
+
+.path-rail {
+  position: relative;
+  width: 620px;
+  height: 720px;
+}
+
+.ar-reticle {
+  position: absolute;
+  left: 170px;
+  top: 0;
+  width: 280px;
+  height: 58px;
+  flex-direction: column;
+  align-items: center;
+}
+
+.reticle-line {
+  width: 280px;
+  height: 2px;
+  background-color: rgba(255, 255, 255, 0.56);
+}
+
+.reticle-text {
+  margin-top: 9px;
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.76);
+}
+
+.guide-path {
+  position: absolute;
+  top: 84px;
+  width: 520px;
+  height: 610px;
+  flex-direction: column;
+  align-items: center;
+  transform-origin: 260px 540px;
+}
+
+.path-chevron {
+  position: relative;
+  height: 78px;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+}
+
+.guide-turn-left .path-chevron-1 {
+  margin-left: -8px;
+}
+
+.guide-turn-left .path-chevron-2 {
+  margin-left: -12px;
+}
+
+.guide-turn-left .path-chevron-3 {
+  margin-left: -16px;
+}
+
+.guide-turn-left .path-chevron-4 {
+  margin-left: -22px;
+}
+
+.guide-turn-left .path-chevron-5,
+.guide-turn-left .path-chevron-6,
+.guide-turn-left .path-chevron-7 {
+  margin-left: -30px;
+}
+
+.guide-turn-right .path-chevron-1 {
+  margin-left: 8px;
+}
+
+.guide-turn-right .path-chevron-2 {
+  margin-left: 12px;
+}
+
+.guide-turn-right .path-chevron-3 {
+  margin-left: 16px;
+}
+
+.guide-turn-right .path-chevron-4 {
+  margin-left: 22px;
+}
+
+.guide-turn-right .path-chevron-5,
+.guide-turn-right .path-chevron-6,
+.guide-turn-right .path-chevron-7 {
+  margin-left: 30px;
+}
+
+.guide-sharp-left .path-chevron {
+  margin-left: -44px;
+}
+
+.guide-sharp-right .path-chevron {
+  margin-left: 44px;
+}
+
+.path-chevron-1 {
+  width: 250px;
+  opacity: 0.55;
+}
+
+.path-chevron-2 {
+  width: 295px;
+  opacity: 0.68;
+}
+
+.path-chevron-3 {
+  width: 340px;
+  opacity: 0.8;
+}
+
+.path-chevron-4 {
+  width: 385px;
+  opacity: 0.9;
+}
+
+.path-chevron-5 {
+  width: 430px;
+  opacity: 1;
+}
+
+.path-chevron-6 {
+  width: 475px;
+  opacity: 1;
+}
+
+.path-chevron-7 {
+  width: 520px;
+  opacity: 1;
+}
+
+.chevron-wing {
+  width: 206px;
+  height: 44px;
+  border-radius: 22px;
+  background-color: rgba(24, 240, 230, 0.9);
+}
+
+.wing-left {
+  margin-right: -22px;
+  transform: rotate(-19deg);
+}
+
+.wing-right {
+  margin-left: -22px;
+  transform: rotate(19deg);
+}
+
+.target-bubble {
+  position: absolute;
+  top: 604px;
+  width: 172px;
+  padding: 8px;
+  border-radius: 6px;
+  background-color: rgba(0, 0, 0, 0.58);
+  border-width: 1px;
+  border-color: rgba(51, 214, 159, 0.8);
+  flex-direction: column;
+  align-items: center;
+}
+
+.target-name {
+  font-size: 14px;
+  color: #ffffff;
+  font-weight: 700;
+}
+
+.target-distance {
+  margin-top: 3px;
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.76);
+}
+
+.compass-card {
+  width: 74px;
+  height: 58px;
+  border-radius: 29px;
+  background-color: rgba(0, 0, 0, 0.5);
+  border-width: 1px;
+  border-color: rgba(255, 255, 255, 0.2);
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+}
+
+.compass-value {
+  font-size: 17px;
+  font-weight: 700;
+  color: #ffffff;
+}
+
+.compass-label {
+  margin-top: 3px;
+  font-size: 10px;
+  color: rgba(255, 255, 255, 0.68);
+}
+
+.distance-card {
+  width: 118px;
+  min-height: 62px;
+  border-radius: 8px;
+  padding: 9px;
+  background-color: rgba(0, 0, 0, 0.55);
+  border-width: 1px;
+  border-color: rgba(24, 240, 230, 0.55);
+  flex-direction: column;
+}
+
+.distance-value {
+  font-size: 22px;
+  font-weight: 700;
+  color: #18f0e6;
+}
+
+.distance-label {
+  margin-top: 4px;
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.78);
+}
+
+.bottom-layer {
+  position: absolute;
+  left: 0;
+  bottom: 12px;
+  width: 100%;
+  height: 66px;
+  align-items: center;
+}
+
+.bottom-hud {
+  width: 328px;
+  height: 66px;
+  flex-direction: row;
+  justify-content: space-between;
+}
+
+.metric {
+  width: 104px;
+  height: 60px;
+  border-radius: 6px;
+  background-color: rgba(0, 0, 0, 0.52);
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+}
+
+.metric-value {
+  font-size: 17px;
+  font-weight: 700;
+  color: #ffffff;
+}
+
+.metric-label {
+  margin-top: 4px;
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.64);
+}
+
+.panel {
+  width: 100%;
+  height: 118px;
+  padding: 6px 14px 8px 14px;
+  background-color: #f6f8fb;
+  flex-direction: column;
+}
+
+.guide-card {
+  width: 100%;
+  border-radius: 8px;
+  background-color: #ffffff;
+  border-width: 1px;
+  border-color: #e2e7ee;
+  padding: 6px;
+  flex-direction: column;
+}
+
+.guide-card {
+  margin-top: 0;
+}
+
+.panel-label {
+  font-size: 12px;
+  color: #4e8cff;
+}
+
+.guide-text {
+  margin-top: 4px;
+  font-size: 14px;
+  line-height: 20px;
+  color: #1f2933;
+}
+
+.action-row {
+  margin-top: 6px;
+  height: 42px;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.voice-button {
+  width: 40px;
+  height: 40px;
+  border-radius: 20px;
+  background-color: #111111;
+  align-items: center;
+  justify-content: center;
+}
+
+.voice-button-active {
+  background-color: #d9363e;
+}
+
+.voice-icon {
+  font-size: 20px;
+  color: #ffffff;
+}
+
+.secondary-btn,
+.primary-btn {
+  width: 132px;
+  height: 38px;
+  border-radius: 6px;
+  font-size: 15px;
+}
+
+.secondary-btn {
+  background-color: #e6ecf5;
+  color: #1f2933;
+}
+
+.primary-btn {
+  background-color: #111111;
+  color: #ffffff;
+}
+</style>
