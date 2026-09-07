@@ -1,236 +1,156 @@
-# VoiceGuide — Accessible Voice Travel Assistant
+# 航旅智伴 VoiceGuide — 视障旅客也能「全程语音出行」
 
-> **航途有光** — An accessible, voice-first airport navigation and flight search assistant designed for visually impaired travelers.
+> 第三届 AIGC 创新赛（复赛）作品 · 基于 vivo AI 开放平台的语音优先出行助手
+> 查航班、听结果、AR 带路去登机口——**全程不依赖视力，开口就行**。
 
-[![AIGC Innovation Competition](https://img.shields.io/badge/Competition-3rd%20AIGC%20Innovation-blue)](#)
-[![Platform](https://img.shields.io/badge/Platform-QuickApp-brightgreen)](#)
-[![License](https://img.shields.io/badge/License-MIT-yellow)](#)
-
-## Overview
-
-VoiceGuide is a **barrier-free voice assistant** built on the QuickApp (快应用) platform, integrated with the **vivo AI open platform**. It enables visually impaired users to search for real domestic flights, receive step-by-step AR indoor navigation within airports, and interact entirely through natural voice — forming a closed loop from speech input to speech output.
-
-This project was developed for the **3rd AIGC Innovation Competition** (第三届AIGC创新赛), aiming to leverage AI-generated content technologies to address real-world accessibility challenges.
-
-## Core Features
-
-### 1. Voice Interaction Loop (ASR -> AI -> Function Calling -> TTS)
-
-- **ASR (Automatic Speech Recognition)**: Captures user voice via vivo AI platform's WebSocket streaming API.
-- **AI Intent Understanding**: Powered by vivo's LLM API with custom system prompts and Function Calling schemas.
-- **Function Calling**: The AI decides when to invoke `search_flights` based on user intent, extracting structured parameters (origin, destination, date, time range).
-- **TTS (Text-to-Speech)**: Converts AI responses and flight results back to natural speech, supporting speech queue management to avoid overlapping announcements.
-
-### 2. Real-Time Flight Search (Playwright + Multi-Source)
-
-- Uses **Playwright** to scrape live flight data from **Ctrip (携程)** and **Qunar (去哪儿)**.
-- Server-side Express proxy (port 8787) handles browser automation and returns structured JSON results.
-- Implements **TTL caching** (5-minute window) to reduce redundant scraping.
-- Includes **fallback data** for offline/demo scenarios.
-- Results are summarized into a concise speech-friendly format before TTS playback.
-
-### 3. AR Indoor Navigation (Dead Reckoning)
-
-- Provides step-by-step AR guidance through airport checkpoints: **Check-in -> Security -> Gate**.
-- Uses **dead reckoning** with step-count-based position estimation (no GPS required indoors).
-- Real-time heading correction and waypoint detection with configurable arrival radius.
-- Adaptive speech cues: turn instructions, distance announcements, off-route correction, and arrival notifications.
-- Visual AR guide overlay with directional arrows and path offset indicators.
-
-### 4. Airport Intent Understanding
-
-- Specialized airport domain intent classification: boarding pass, baggage check, lounge access, weather, help, etc.
-- Context-aware responses with configurable help phone integration.
-- Supports multi-turn conversation memory for coherent interactions.
-
-## Tech Stack
-
-| Layer | Technology |
-|-------|-----------|
-| **Frontend** | QuickApp (快应用) — HTML5-like native mini-app |
-| **AI Platform** | vivo AI Open Platform (LLM + ASR + TTS) |
-| **Backend Proxy** | Node.js + Express |
-| **Browser Automation** | Playwright |
-| **Flight Data Sources** | Ctrip (携程), Qunar (去哪儿) |
-| **Navigation** | Dead Reckoning (step-length based) |
-| **Testing** | Node.js native test runner (`node --test`) |
-
-## System Architecture
-
-```mermaid
-graph TB
-    subgraph QuickApp["QuickApp (快应用)"]
-        UX["UX Pages\n(main/index/ar)"]
-        HELPERS["Helper Modules\n(9 modules)"]
-        APIS["API Layer\n(ai.js, flights.js)"]
-    end
-
-    subgraph vivo["vivo AI Platform"]
-        ASR["ASR\n(Speech-to-Text)"]
-        LLM["LLM\n(Intent + Chat)"]
-        TTS["TTS\n(Text-to-Speech)"]
-    end
-
-    subgraph Server["Proxy Server (Express :8787)"]
-        API["Flight API"]
-        CACHE["TTL Cache"]
-        PROVIDERS["Provider Layer\n(Ctrip / Qunar)"]
-        BROWSER["Browser Manager\n(Playwright)"]
-    end
-
-    subgraph External["External Sources"]
-        CTRIP["Ctrip (携程)"]
-        QUNAR["Qunar (去哪儿)"]
-    end
-
-    UX -->|"voice input"| ASR
-    ASR -->|"text"| LLM
-    LLM -->|"function_call"| APIS
-    APIS -->|"HTTP"| API
-    API --> CACHE
-    CACHE --> PROVIDERS
-    PROVIDERS --> BROWSER
-    BROWSER --> CTRIP
-    BROWSER --> QUNAR
-    API -->|"flight results"| APIS
-    APIS -->|"text response"| LLM
-    LLM -->|"speech text"| TTS
-    TTS -->|"audio"| UX
-    HELPERS --> UX
-```
-
-## Project Structure
-
-```
-export_core_ai_model_code/
-├── src/
-│   ├── manifest.json                 # QuickApp manifest
-│   ├── config.example.js             # Configuration template
-│   ├── helper/
-│   │   ├── apis/
-│   │   │   ├── ai.js                 # vivo AI platform integration (LLM/ASR/TTS)
-│   │   │   └── flights.js            # Flight API proxy client
-│   │   ├── airportIntent.js          # Airport domain intent classifier
-│   │   ├── arNavigation.js           # AR navigation engine (dead reckoning)
-│   │   ├── conversationMemory.js     # Multi-turn conversation memory
-│   │   ├── flightConfig.js           # Flight service configuration
-│   │   ├── flightFallbackData.js     # Offline fallback flight data
-│   │   ├── flightResultSummary.js    # Flight results to speech formatter
-│   │   ├── flightStore.js            # Flight state management
-│   │   ├── flightTools.js            # Function Calling schema + parser
-│   │   ├── queryRewrite.js           # Query rewrite for context
-│   │   └── speechQueue.js            # TTS speech queue manager
-│   └── pages/                        # UX pages (main, index, AR)
-├── server/
-│   ├── index.js                      # Express server entry
-│   ├── browser.js                    # Playwright browser manager
-│   ├── lib/
-│   │   ├── flight-core.js            # Core flight search orchestrator
-│   │   ├── ttl-cache.js              # TTL in-memory cache
-│   │   └── provider-parser.js        # Provider result parser
-│   └── providers/
-│       ├── browser-provider.js       # Base provider class
-│       ├── ctrip.js                  # Ctrip scraper
-│       └── qunar.js                  # Qunar scraper
-├── test/
-│   └── flight-core.test.js           # Flight core test suite (14 tests)
-├── docs/                             # Competition materials (PPT, video, poster)
-├── package.json
-├── .gitignore
-├── .env.example
-├── README.md
-└── README_CN.md
-```
-
-## Quick Start
-
-### Prerequisites
-
-- **QuickApp Development Environment**: [QuickApp CLI](https://www.quickapp.cn/) for building and debugging
-- **Node.js 18+**: Required for the proxy server and test suite
-- **vivo AI Platform Account**: API credentials for ASR, LLM, and TTS services
-
-### Setup
-
-```bash
-# 1. Install server dependencies
-cd export_core_ai_model_code
-npm install --ignore-scripts
-
-# 2. Create configuration
-cp src/config.example.js src/config.js
-# Edit src/config.js with your vivo AI platform credentials
-
-# 3. Start the flight proxy server (optional, for live flight search)
-node server/index.js
-```
-
-### Running Tests
-
-```bash
-# Run the flight core test suite
-npm run test:flights
-# or
-node --test test/flight-core.test.js
-```
-
-The test suite covers:
-- Flight search orchestration (real API calls)
-- TTL cache hit/miss behavior
-- Provider result parsing
-- Error handling and timeout scenarios
-
-## Demo Materials
-
-The following competition materials are available in the `docs/` directory:
-
-- **Demo Video**: Full walkthrough of the voice interaction and AR navigation features
-- **Presentation Slides**: Competition pitch deck
-- **Project Poster**: Visual overview of the system
-
-## My Contributions
-
-All source code in this repository (~3000 lines of JavaScript) was independently developed, including:
-
-- **AI Integration**: Full integration with vivo AI platform (LLM, ASR, TTS) via WebSocket and HTTP APIs
-- **Flight Search Engine**: Playwright-based multi-source scraping with TTL caching, fallback data, and structured result parsing
-- **AR Navigation Engine**: Dead reckoning algorithm with step-length estimation, waypoint detection, adaptive speech cues, and visual AR guidance overlay
-- **Intent Understanding**: Airport domain classifier and Function Calling schema design
-- **Speech Management**: TTS queue system to prevent overlapping voice announcements
-- **Conversation Memory**: Multi-turn context management for coherent user interactions
-- **Test Suite**: 14-node test suite validating core flight search logic, caching, and error handling
-- **Server Infrastructure**: Express proxy server with modular provider architecture
-
-## Third-Party Services & Components
-
-| Service/Component | Purpose | Notes |
-|------------------|---------|-------|
-| vivo AI Open Platform | LLM, ASR, TTS | Requires API credentials |
-| Ctrip (携程) | Flight data source | Scraped via Playwright |
-| Qunar (去哪儿) | Flight data source | Scraped via Playwright |
-| Playwright | Browser automation | MIT License |
-| Express | HTTP server framework | MIT License |
-| QuickApp Framework | App runtime | Platform SDK |
-
-## Known Limitations
-
-- **Flight Search**: Relies on web scraping, which may break if Ctrip/Qunar update their page structure. A TTL cache (5 min) reduces request frequency but does not guarantee real-time accuracy.
-- **AR Navigation**: Uses dead reckoning (step counting) rather than true indoor positioning (BLE/WiFi). Accuracy depends on consistent step length and phone orientation.
-- **Platform Dependency**: The ASR/TTS features require the vivo AI platform and are tightly coupled to QuickApp runtime APIs — not directly portable to standard web browsers.
-- **Scope**: Currently supports domestic Chinese flights (economy, single-trip, adult) only. International flights and multi-city itineraries are not implemented.
-- **Demo Mode**: The AR navigation uses hardcoded airport waypoints for demonstration. Real-world deployment would require airport-specific map data.
-
-## License
-
-[![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-
-MIT License. See [LICENSE](LICENSE) for details.
-
-## Links
-
-- **GitHub**: [https://github.com/lakeart/flightlight-ai-assistant](https://github.com/lakeart/flightlight-ai-assistant)
-- **Gitee**: [https://gitee.com/lakeart/flightlight-ai-assistant](https://gitee.com/lakeart/flightlight-ai-assistant)
+![AIGC](https://img.shields.io/badge/Competition-3rd%20AIGC%20Innovation-blue)
+![Platform](https://img.shields.io/badge/Platform-QuickApp-brightgreen)
+![License](https://img.shields.io/badge/License-MIT-yellow)
 
 ---
 
-**航途有光** — Making air travel accessible, one voice command at a time.
+## ✨ 产品亮点（30 秒速览）
+
+1. 🎙️ **全程语音闭环**：说话 → AI 听懂 → 自动查航班 → 语音报结果，一个「语音 → 语音」的完整闭环，无任何屏幕依赖。
+2. ✈️ **能查真实航班**：对接携程 / 去哪儿实时数据源（约 3000 行自研 JS），5 分钟缓存 + 离线兜底数据，演示永不落空。
+3. 🧭 **机场室内 AR 分步带路**：值机 → 安检 → 登机口逐段引导；基于手机计步 + 方向推算（航位推算），**无 GPS 也能室内导航**。
+4. 🧠 **会记忆的多轮对话**：机场场景意图识别（登机牌 / 托运 / 贵宾厅…）+ 多轮会话记忆，问得再碎也能接上话。
+5. ✅ **核心链路有测试兜底**：14 项自动化回归测试覆盖航班搜索编排、缓存命中、错误处理等核心逻辑。
+
+---
+
+## 💡 一句话介绍（用户视角）
+
+**给视障旅客一款「用耳朵和嘴完成出行」的语音助手**：在机场开口问一句「明天早上北京到上海最早的航班」，它把航班念给你听；安检口说「带我去登机口」，它一步步语音引导你走过去。
+
+---
+
+## 🎯 用户痛点与使用场景
+
+| 用户 | 痛点 | 场景 |
+|---|---|---|
+| **视障旅客** | 航班信息都在屏幕里，语音助手又不会查航班 | 出发前：语音查航班、听班次与价格 |
+| **视障旅客** | 机场大、标识靠看，独自找登机口困难 | 机场内：语音让 AI「带我去登机口」 |
+| **航司/机场服务方** | 无障碍出行服务供给不足、人力成本高 | 公共终端：为视障群体提供语音无障碍入口 |
+
+> 真实背景：视障用户能用的出行工具极少——通用语音助手不接航班数据，读屏软件面对机场复杂的动态信息也无能为力。VoiceGuide 要补上的正是「航班信息 → 无障碍获取」这一环。
+
+---
+
+## 🧭 产品方案
+
+### 核心闭环
+
+```
+用户开口说话
+   │  ASR 语音识别
+   ▼
+AI 意图理解（LLM + Function Calling，自动判断"要查航班"）
+   │  抽取：出发地 / 目的地 / 日期 / 时段
+   ▼
+调用查航班工具 → 携程/去哪儿 实时数据 → 结构化结果
+   │
+   ▼
+整理成"适合朗读"的航班播报 → TTS 语音播报
+   │
+   └─ 机场场景：AR 分步导航(值机→安检→登机口) + 语音提示
+```
+
+### 功能 → 用户价值
+
+| 产品能力 | 用户获得的价值 |
+|---|---|
+| 语音闭环交互 | 不识字、看不清、手不便，都能独立完成查航班 |
+| 真实航班搜索 | 听到的是当天真实班次与票价，不是演示假数据 |
+| 机场室内 AR 导航 | 「人在机场找登机口」这一最难场景有了可靠解法 |
+| 机场意图理解 | 问托运、问登机牌、问贵宾厅，都能得到对口回答 |
+| 多轮记忆 | 追问「那最早那班几点」也能正确理解指代 |
+| 语音播报队列 | 多段播报不重叠打断，听感清晰不混乱 |
+
+---
+
+## 🤔 我的产品决策（关键取舍）
+
+1. **定位「被引导到登机口」，而不是「语音版携程」。** 查航班只是入口，真正的出行障碍在机场内导航——因此把 AR 分步引导做成核心体验，而不是花哨附加功能。
+2. **用「语音优先」约束一切设计。** 页面信息密度、交互步骤都以「不看屏幕也能完成」为准绳；所有返回内容先考虑「适不适合读出来」。
+3. **真实数据 + 兜底数据双轨。** 对接真实航班数据源保障可信度，同时内置离线兜底数据，避免依赖外部网站结构导致演示翻车。
+4. **组合原生能力而非重复造轮子。** ASR/LLM/TTS 使用成熟 AI 平台能力，把自研精力集中在「意图 → 查航班 → 播报 → 带路」这条价值链上。
+
+---
+
+## 📈 数据成效（真实可核）
+
+| 维度 | 结果 |
+|---|---|
+| 自研代码量 | 约 **3000 行 JavaScript**（vivo AI 集成 / 航班引擎 / AR 导航 / 意图识别） |
+| 测试保障 | **14 项自动化测试**覆盖航班搜索、缓存、解析与异常处理 |
+| 航班搜索 | 携程 + 去哪儿双数据源，5 分钟 TTL 缓存，离线兜底数据 |
+| AR 导航 | 航位推算（计步+方向），无 GPS；到达半径可配置 |
+| 交互能力 | 机场场景意图分类 + 多轮会话记忆 + 语音播报队列 |
+| 参赛成绩 | 第三届 AIGC 创新赛复赛作品 |
+
+---
+
+## 🔄 复盘 & 下一步
+
+**做对了什么**
+- 围绕真实人群（视障旅客）的真实任务设计，产品叙事天然有力量。
+- 「语音闭环」贯穿始终，每个功能都服务同一条主线。
+
+**如果重来一次**
+- 前期先用纸质原型 + 视障用户访谈验证导航交互，再写代码。
+- 航班数据优先接正规 API，web scraping 仅作演示兜底，规避稳定性风险。
+
+**下一步规划**
+- [ ] 接入更多无障碍入口（读屏兼容、震动/语音双通道反馈）
+- [ ] 从机场扩展到高铁站、地铁换乘等「最后一公里」场景
+- [ ] 与机场合作获取真实室内地图，替换演示用硬编码路径点
+
+---
+
+<details>
+<summary><b>⚙️ 技术架构与快速开始（供技术团队查阅，点击展开）</b></summary>
+
+### 技术架构
+
+```
+QuickApp(快应用)  ⇄  vivo AI 平台(ASR/LLM/TTS)  ⇄  Express 代理服务器(:8787)
+                                              ├── 航班服务(携程/去哪儿 + Playwright)
+                                              ├── TTL 缓存(5min)
+                                              └── 离线兜底数据
+```
+
+前端：QuickApp（类 HTML5 原生小程序）+ 9 个业务模块（AI 接口 / 航班客户端 / AR 导航 / 意图识别 / 会话记忆 / 播报队列…）
+后端：Node.js + Express + Playwright；数据源：携程 / 去哪儿；测试：`node --test`
+
+### 快速开始
+
+```bash
+npm install --ignore-scripts
+cp src/config.example.js src/config.js   # 填入 vivo AI 平台凭证
+node server/index.js                      # 启动航班代理服务(可选)
+npm run test:flights                      # 运行测试
+```
+
+### 目录结构
+
+```
+├── src/helper/apis/    # ai.js / flights.js（平台集成与航班客户端）
+├── src/helper/         # arNavigation / airportIntent / conversationMemory 等
+├── src/pages/          # main / index / AR 三个页面
+├── server/             # Express 代理 + Playwright 数据源(携程/去哪儿)
+└── test/               # flight-core 测试套件
+```
+
+已知限制与完整技术说明见 `README_CN.md`（完整中文技术文档）。
+
+</details>
+
+---
+
+## 🔗 链接
+
+- Gitee：https://gitee.com/lakeart/flightlight-ai-assistant
+- GitHub：https://github.com/lakeart/flightlight-ai-assistant
+
+*让航空出行无障碍——从一句语音开始。*
